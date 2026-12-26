@@ -2,3 +2,6 @@
 *.wav
 *.cadence.json
 .DS_Store
+
+Cadence-Rust-Source.zip
+*.app/

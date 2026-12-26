@@ -41,3 +41,8 @@ cargo run --locked -- --bounce /tmp/cadence-original-preview.wav
 ```
 
 The starter synth sketch is original procedural material. No copyrighted recordings are bundled. This is a functional first producer-oriented alpha, not a full commercial DAW: live recording, plugin hosting, automation envelopes, true non-destructive sample trimming/time-stretching, MIDI device input, and per-track effects are not yet implemented. No remote-model inference has been charged or validated during this build.
+
+## Developer docs
+
+- [Architecture and verification](docs/ARCHITECTURE.md)
+- [AI provider configuration and edit tools](docs/AI_TOOLS.md)
