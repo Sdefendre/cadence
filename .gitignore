@@ -1,0 +1,4 @@
+/target
+*.wav
+*.cadence.json
+.DS_Store

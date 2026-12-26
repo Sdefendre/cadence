@@ -1,0 +1,43 @@
+# Cadence Studio — Rust edition
+
+A native AI-assisted pattern and audio arrangement studio. This is a clean Rust successor to the earlier Blood prototype. The original prototype is unchanged.
+
+## Run on macOS
+
+Requires Rust stable and the macOS command-line developer tools. From the project directory:
+
+```sh
+cargo build --locked -j 1
+cargo run --locked -j 1
+```
+
+A standalone executable is under target/debug/cadence. The app uses native egui rendering and CoreAudio via cpal; no browser, JavaScript, Blood runtime, or Python is required. Linux builds allow editor/exports and tests, but live audio playback is only implemented on macOS in this version.
+
+### Producer workflow
+
+- Add synth tracks, click a bar to create or select its own 16-step clip, right click clips or track headers to clear/duplicate/remove. Per-bar patterns are independently editable.
+- Edit notes, velocity and octave in the step editor or piano roll. Use gain, pan, mute, solo and master controls in the mixer. Tempo, length, key and swing affect synthesis.
+- Play, pause, stop, loop and seek by clicking the bar ruler. Playback renders the current session on a worker; edits during playback apply on the next Play. Space toggles transport if a text field isn't focused; Command-Z / Shift-Command-Z undo/redo.
+- Project Files: save/open JSON sessions, import user-provided mono or stereo WAV audio as an audio track at the selected bar, export 44.1 kHz stereo PCM WAV. Keep imported source files at their local paths; JSON sessions reference them rather than copying bytes. Imported samples are not sent to AI services. There is no reconstruction-from-song-title feature.
+- AI Producer: select a provider and model, type an instruction, review the validated tool-call proposal, then Apply. The AI can add/remove/rename tracks, edit/copy/clear individual clips and notes, edit mixer, tempo, key, swing, master and length, or control play/stop, loop and seek. All session edits are transactional and undoable. If the session changes while the AI is working, the stale proposal cannot overwrite it.
+
+## Model support
+
+| Provider | Setup / route |
+|---|---|
+| Studio | Offline deterministic original-pattern composer. No network. |
+| Qwen | Default local `http://127.0.0.1:8080/v1`, `Qwen3.5-9B-Abliterated-Q6_K`. Existing OpenAI-compatible server; no key. Function tools when supported, structured JSON fallback for local model servers that reject function tooling. |
+| OpenRouter | `OPENROUTER_API_KEY` or enter session-only key in Settings. Default `deepseek/deepseek-v4.1-flash-1214`, plus model discovery. |
+| OpenAI | `OPENAI_API_KEY`, official Responses API. Eligible ChatGPT Pro/Business users may activate linked API credits separately; a subscription is not an API key. |
+| Grok | `XAI_API_KEY`, official xAI Responses API. Direct SuperGrok/X subscription authentication is not wired; API billing applies. |
+
+Credentials stay segregated by provider in memory or provider-specific environment variables; never saved into sessions. Selecting a remote provider does not send any requests by itself. Refresh model list uses the provider metadata endpoint; Ask sends the prompt and symbolic session metadata only, not audio files or local source paths. No automatic paid fallback. Subscription authentication requires the provider's supported integration and is not represented as working if unavailable.
+
+## Tests and limitations
+
+```sh
+cargo test --locked
+cargo run --locked -- --bounce /tmp/cadence-original-preview.wav
+```
+
+The starter synth sketch is original procedural material. No copyrighted recordings are bundled. This is a functional first producer-oriented alpha, not a full commercial DAW: live recording, plugin hosting, automation envelopes, true non-destructive sample trimming/time-stretching, MIDI device input, and per-track effects are not yet implemented. No remote-model inference has been charged or validated during this build.
