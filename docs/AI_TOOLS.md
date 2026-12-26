@@ -2,7 +2,7 @@
 
 Select Qwen, Studio, OpenRouter, OpenAI or Grok. In the AI panel's Settings, configure the model identifier and the appropriate credential. Use Refresh Model List to query available models. No requests are made automatically when switching providers.
 
-OpenRouter defaults to `deepseek/deepseek-v4.1-flash-1214`. Put the key in the masked settings field, or use the `OPENROUTER_API_KEY` environment variable when starting Cadence. A T3 Code key is not automatically imported from its separate credential store. OpenAI uses `OPENAI_API_KEY`; Grok uses `XAI_API_KEY`. See their official APIs for billing.
+OpenRouter defaults to `deepseek/deepseek-v4.1-flash-1214`. Put the key in the masked settings field, or use the `OPENROUTER_API_KEY` environment variable when starting Cadence. Keys can be stored in Cadence’s dedicated macOS Keychain from Settings; provider-specific credentials remain separate from T3 Code. OpenAI uses `OPENAI_API_KEY`; Grok uses `XAI_API_KEY`. See their official APIs for billing.
 
 ## Schema
 

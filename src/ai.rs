@@ -46,6 +46,14 @@ impl Provider {
             Self::Grok => "https://api.x.ai/v1",
         }
     }
+    pub fn keychain_account(self) -> Option<&'static str> {
+        match self {
+            Self::OpenRouter => Some("openrouter"),
+            Self::OpenAI => Some("openai"),
+            Self::Grok => Some("xai"),
+            _ => None,
+        }
+    }
     pub fn key_env(self) -> &'static str {
         match self {
             Self::OpenRouter => "OPENROUTER_API_KEY",
@@ -64,17 +72,44 @@ pub struct ProviderSettings {
 }
 impl ProviderSettings {
     pub fn new(p: Provider) -> Self {
-        let key = if p.key_env().is_empty() {
+        let mut key = if p.key_env().is_empty() {
             String::new()
         } else {
             std::env::var(p.key_env()).unwrap_or_default()
         };
+        #[cfg(target_os = "macos")]
+        if key.is_empty() {
+            if let Some(account) = p.keychain_account() {
+                if let Ok(bytes) = security_framework::passwords::get_generic_password(
+                    "com.defendresolutions.cadence.studio",
+                    account,
+                ) {
+                    key = String::from_utf8(bytes).unwrap_or_default()
+                }
+            }
+        }
         Self {
             provider: p,
             model: p.model().into(),
             key,
             endpoint: p.endpoint().into(),
         }
+    }
+    #[cfg(target_os = "macos")]
+    pub fn save_keychain(&self) -> Result<(), String> {
+        let account = self
+            .provider
+            .keychain_account()
+            .ok_or("Local models do not need credentials")?;
+        if self.key.trim().is_empty() {
+            return Err("Enter the API key first".into());
+        }
+        security_framework::passwords::set_generic_password(
+            "com.defendresolutions.cadence.studio",
+            account,
+            self.key.trim().as_bytes(),
+        )
+        .map_err(|e| e.to_string())
     }
     fn validate(&self) -> Result<(), String> {
         if self.model.trim().is_empty() {
@@ -629,9 +664,12 @@ mod tests {
         let mut cfg = ProviderSettings::new(Provider::Qwen);
         cfg.endpoint = "http://127.0.0.1:8080@evil.invalid/v1".into();
         assert!(cfg.validate().is_err());
-        let mut cfg = ProviderSettings::new(Provider::OpenRouter);
-        cfg.key = "test-local-placeholder".into();
-        cfg.endpoint = "https://evil.invalid".into();
+        let cfg = ProviderSettings {
+            provider: Provider::OpenRouter,
+            model: Provider::OpenRouter.model().into(),
+            key: "test-local-placeholder".into(),
+            endpoint: "https://evil.invalid".into(),
+        };
         assert!(cfg.validate().is_err());
     }
     #[test]
@@ -666,13 +704,20 @@ mod tests {
             }
             let received = String::from_utf8_lossy(&data);
             assert!(received.contains("edit_session"));
+            assert!(received.contains("Imported audio"));
+            assert!(!received.contains("private-path-sentinel"));
+            assert!(!received.contains("private-basename-sentinel"));
             assert!(!received.contains("Authorization: Bearer"));
             let result=json!({"choices":[{"message":{"tool_calls":[{"function":{"name":"edit_session","arguments":"{\"reply\":\"ok\",\"actions\":[{\"op\":\"set_tempo\",\"bpm\":111}]}"}}]}}]}).to_string();
             write!(conn,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",result.len(),result).unwrap();
         });
         let mut cfg = ProviderSettings::new(Provider::Qwen);
         cfg.endpoint = format!("http://127.0.0.1:{port}/v1");
-        let s = Session::default();
+        let mut s = Session::default();
+        let id = s.add(Instrument::Audio).unwrap();
+        let t = s.track_mut(id).unwrap();
+        t.name = "private-basename-sentinel".into();
+        t.sample_path = Some(std::path::PathBuf::from("/private-path-sentinel/private-basename-sentinel.wav"));
         let p = ask(&cfg, &s, "change tempo").unwrap();
         assert_eq!(apply_plan(&s, &p).unwrap().bpm, 111.);
         job.join().unwrap();

@@ -17,6 +17,6 @@ The Rust build on the cloud passed 19 tests, including the original-WAV import/e
 
 ## Privacy and limitations
 
-Credentials are never serialized into project JSON; provider keys are held in memory or supplied by that provider's environment variable. OpenAI and Grok require official API credentials/eligible plan credits; direct subscription login is not yet implemented. Session files may reference local WAV files, so keep those files accessible.
+Credentials are never serialized into project JSON; provider keys are held in memory, dedicated macOS Keychain items, or supplied by that provider's environment variable. OpenAI and Grok require official API credentials/eligible plan credits; direct subscription login is not yet implemented. Session files may reference local WAV files, so keep those files accessible.
 
-Native audio is currently macOS only. The Linux build supports editing and export, useful for verification. This alpha uses a pre-rendered playback buffer rather than a live plugin graph. Future work: real-time clip edits during playback, actual waveforms, audio trimming, beat-aligned stretch, multitrack recording, automation, MIDI controllers, and plugin hosting.
+Native audio is currently macOS only. The Linux build supports editing and export, useful for verification. This alpha uses a pre-rendered playback buffer rather than a live plugin graph. Future work: real-time clip edits during playback, audio trimming, beat-aligned stretch, multitrack recording, automation, MIDI controllers, and plugin hosting.

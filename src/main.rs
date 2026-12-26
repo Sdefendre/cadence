@@ -1,5 +1,6 @@
 mod ai;
 mod audio;
+mod media;
 mod session;
 use ai::{Plan, Provider, ProviderSettings};
 use audio::{frames_per_bar, AudioDevice};
@@ -23,7 +24,7 @@ fn title(ui: &mut egui::Ui, s: &str) {
     ui.label(RichText::new(s).strong().size(16.0).color(TEXT));
 }
 fn label(ui: &mut egui::Ui, s: impl Into<String>) {
-    ui.label(RichText::new(s.into()).size(11.0).color(MUTED));
+    ui.label(RichText::new(s.into()).size(12.0).color(MUTED));
 }
 fn tint(k: Instrument) -> Color32 {
     let [r, g, b] = k.rgb();
@@ -43,9 +44,9 @@ fn button(ui: &mut egui::Ui, s: &str, active: bool) -> egui::Response {
 }
 fn style(cc: &eframe::CreationContext<'_>) {
     let mut st = (*cc.egui_ctx.style()).clone();
-    st.spacing.item_spacing = Vec2::new(6., 6.);
+    st.spacing.item_spacing = Vec2::new(8., 7.);
     st.spacing.button_padding = Vec2::new(9., 5.);
-    st.spacing.interact_size = Vec2::new(45., 25.);
+    st.spacing.interact_size = Vec2::new(45., 29.);
     st.visuals = egui::Visuals::dark();
     st.visuals.panel_fill = BG;
     st.visuals.window_fill = PANEL;
@@ -58,6 +59,60 @@ fn style(cc: &eframe::CreationContext<'_>) {
     st.visuals.widgets.active.bg_fill = Color32::from_rgb(70, 86, 89);
     st.visuals.selection.bg_fill = Color32::from_rgb(50, 100, 93);
     cc.egui_ctx.set_style(st);
+}
+fn stem_color(name: &str) -> Color32 {
+    match name {
+        "vocals" => Color32::from_rgb(190, 151, 239),
+        "drums" => Color32::from_rgb(232, 112, 106),
+        "bass" => Color32::from_rgb(98, 190, 171),
+        "guitar" => Color32::from_rgb(229, 185, 99),
+        "piano" => Color32::from_rgb(124, 172, 237),
+        _ => Color32::from_rgb(169, 177, 190),
+    }
+}
+fn draw_waveform(
+    ui: &mut egui::Ui,
+    a: &media::ClipAudio,
+    cursor: usize,
+    color: Color32,
+    height: f32,
+) {
+    let (r, _) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width().max(20.), height),
+        Sense::hover(),
+    );
+    ui.painter().rect_filled(r, 6., BG);
+    let mid = r.center().y;
+    let n = a.peaks.len();
+    let w = r.width() / n as f32;
+    for (i, v) in a.peaks.iter().enumerate() {
+        let h = v.min(1.) * r.height() * 0.45;
+        let x = r.left() + (i as f32 + 0.5) * w;
+        ui.painter().line_segment(
+            [Pos2::new(x, mid - h), Pos2::new(x, mid + h)],
+            Stroke::new(w.max(1.), color),
+        );
+    }
+    let x = r.left() + r.width() * (cursor.min(a.frames()) as f32 / a.frames() as f32);
+    ui.painter().line_segment(
+        [Pos2::new(x, r.top()), Pos2::new(x, r.bottom())],
+        Stroke::new(1.5_f32, ACCENT),
+    );
+}
+struct Attachment {
+    name: String,
+    source: media::ClipAudio,
+    stems: Vec<media::Lane>,
+    source_mix: bool,
+}
+impl Attachment {
+    fn lanes(&self) -> Vec<media::Lane> {
+        if self.source_mix || self.stems.is_empty() {
+            vec![media::Lane::new("Original mix", self.source.clone())]
+        } else {
+            self.stems.clone()
+        }
+    }
 }
 struct Studio {
     s: Session,
@@ -87,12 +142,516 @@ struct Studio {
     project_path: String,
     export_path: String,
     import_path: String,
+    attachment: Option<Attachment>,
+    media_job: Option<Receiver<media::MediaEvent>>,
+    media_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    media_view: bool,
+    media_status: String,
+    media_progress: Option<f32>,
+    media_path_open: bool,
+    media_path: String,
 }
 impl Studio {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         style(cc);
-        Self{s:Session::default(),history:History::default(),selected:1,bar:0,note:0,new_instrument:Instrument::Bass,provider:ProviderSettings::new(Provider::Qwen),provider_cache:Default::default(),discovered:vec![],models_job:None,chat:vec![("Cadence".into(),"Your session is ready. Ask me to write an original beat, add a bass phrase, or change the arrangement. I’ll propose editable changes.".into())],draft:String::new(),pending:None,ai_job:None,device:AudioDevice::open(),render_job:None,rendered:None,looping:true,requested_bar:None,status:"Ready · 16-step clips · 4/4".into(),settings:false,mixer:false,piano:false,files:false,project_path:"night-sketch.cadence.json".into(),export_path:"night-sketch.wav".into(),import_path:String::new()}
+        Self{s:Session::default(),history:History::default(),selected:1,bar:0,note:0,new_instrument:Instrument::Bass,provider:ProviderSettings::new(Provider::Qwen),provider_cache:Default::default(),discovered:vec![],models_job:None,chat:vec![("Cadence".into(),"Your session is ready. Ask me to write an original beat, add a bass phrase, or change the arrangement. I’ll propose editable changes.".into())],draft:String::new(),pending:None,ai_job:None,device:AudioDevice::open(),render_job:None,rendered:None,looping:true,requested_bar:None,status:"Ready · 16-step clips · 4/4".into(),settings:false,mixer:false,piano:false,files:false,project_path:"night-sketch.cadence.json".into(),export_path:"night-sketch.wav".into(),import_path:String::new(),attachment:None,media_job:None,media_cancel:None,media_view:false,media_status:"Attach MP3 or WAV".into(),media_progress:None,media_path_open:false,media_path:String::new()}
     }
+    fn media_intent(&mut self, prompt: &str) -> bool {
+        let text = prompt.to_lowercase();
+        let Some(a) = &mut self.attachment else {
+            return false;
+        };
+        let action = if (text.contains("instrumental mix")
+            || text.contains("just instrumental")
+            || text.contains("without vocal")
+            || text.contains("pause the vocal")
+            || (text.contains("mute vocal") && !text.contains("unmute vocal"))
+            || text.contains("remove vocal"))
+        {
+            Some(("vocals", 0))
+        } else if text.contains("all stems")
+            || text.contains("vocals back")
+            || text.contains("unmute vocal")
+        {
+            Some(("all", 1))
+        } else if text.contains("original mix") || text.contains("play original") {
+            Some(("original", 2))
+        } else {
+            ["vocals", "drums", "bass", "guitar", "piano", "other"]
+                .into_iter()
+                .find_map(|n| {
+                    if text.contains(&format!("solo {n}")) || text.contains(&format!("isolate {n}"))
+                    {
+                        Some((n, 3))
+                    } else if text.contains(&format!("mute {n}")) {
+                        Some((n, 0))
+                    } else {
+                        None
+                    }
+                })
+        };
+        let Some((name, op)) = action else {
+            return false;
+        };
+        if a.stems.is_empty() && op != 2 {
+            self.chat.push((
+                "Cadence".into(),
+                "I’m still waiting for the local stem model. The original can play now.".into(),
+            ));
+            return true;
+        }
+        a.source_mix = op == 2;
+        for l in &mut a.stems {
+            match op {
+                0 => {
+                    if l.name == name {
+                        l.mute = true;
+                    }
+                    l.solo = false;
+                }
+                1 => {
+                    l.mute = false;
+                    l.solo = false;
+                }
+                3 => {
+                    l.solo = l.name == name;
+                    l.mute = false;
+                }
+                _ => {}
+            }
+        }
+        let answer = match op {
+            0 => format!("Muted {name}; remaining stems are audible."),
+            1 => "All stems enabled.".into(),
+            2 => "Switched to original mix.".into(),
+            _ => format!("Soloed {name}."),
+        };
+        self.media_status = answer.clone();
+        self.chat.push(("Cadence".into(), answer));
+        self.media_view = true;
+        self.sync_media();
+        true
+    }
+    fn choose_media(&mut self) {
+        #[cfg(target_os = "macos")]
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Audio", &["mp3", "wav"])
+            .pick_file()
+        {
+            self.attach_media(path);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.media_path_open = true;
+        }
+    }
+    fn attach_media(&mut self, path: PathBuf) {
+        if self.media_job.is_some() {
+            self.media_status =
+                "A separation is already running. Wait or cancel before attaching another file."
+                    .into();
+            return;
+        }
+        if !path.is_file() {
+            self.media_status = "Choose an existing MP3 or WAV file.".into();
+            return;
+        }
+        if !path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("mp3") || s.eq_ignore_ascii_case("wav"))
+        {
+            self.media_status = "Please choose MP3 or WAV audio.".into();
+            return;
+        }
+        self.stop(true);
+        self.rendered = None;
+        self.attachment = None;
+        self.media_view = true;
+        self.media_progress = None;
+        if let Ok(mut p) = self.device.state.lock() {
+            p.samples.clear();
+            p.lanes.clear();
+        }
+        let (tx, rx) = mpsc::channel();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.media_cancel = Some(cancel.clone());
+        self.media_job = Some(rx);
+        self.media_status = "Decoding local audio…".into();
+        media::load_and_separate(path, self.device.rate, tx, cancel);
+    }
+    fn poll_media(&mut self) {
+        let mut events = vec![];
+        let mut disconnected = false;
+        if let Some(rx) = &self.media_job {
+            loop {
+                match rx.try_recv() {
+                    Ok(e) => events.push(e),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+        }
+        for e in events {
+            match e {
+                media::MediaEvent::Decoded { path, source } => {
+                    let name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("Audio attachment")
+                        .to_owned();
+                    self.chat.push(("Cadence".into(),format!("Attached {}. You can play the original mix while I separate it locally.",name)));
+                    self.attachment = Some(Attachment {
+                        name,
+                        source,
+                        stems: vec![],
+                        source_mix: true,
+                    });
+                    self.media_status = "Original mix ready · separating…".into();
+                }
+                media::MediaEvent::Progress { label, fraction } => {
+                    self.media_status = label;
+                    self.media_progress = fraction
+                }
+                media::MediaEvent::Separated(stems) => {
+                    if let Some(a) = &mut self.attachment {
+                        a.stems = stems;
+                        a.source_mix = false;
+                    }
+                    self.sync_media();
+                    self.media_job = None;
+                    self.media_cancel = None;
+                    self.media_progress = Some(1.);
+                    self.media_status =
+                        "6 stems ready · mute vocals for an instrumental mix".into();
+                    self.chat.push(("Cadence".into(),"Separation finished: vocals, drums, bass, guitar, piano and other. Use M or S on each stem; the original remains available for comparison.".into()));
+                }
+                media::MediaEvent::Failed(e) => {
+                    self.media_job = None;
+                    self.media_cancel = None;
+                    self.media_progress = None;
+                    self.media_status = e.clone();
+                    self.chat.push(("Stem Lab".into(), e));
+                }
+            }
+        }
+        if disconnected && self.media_job.is_some() {
+            self.media_job = None;
+            self.media_cancel = None;
+            self.media_progress = None;
+            self.media_status =
+                "Separation worker stopped before completion; original preview remains available."
+                    .into();
+        }
+    }
+    fn sync_media(&mut self) {
+        if let Some(a) = &self.attachment {
+            if let Ok(mut p) = self.device.state.lock() {
+                if !p.lanes.is_empty() {
+                    p.lanes = a.lanes();
+                    p.cursor = p.cursor.min(p.frames());
+                }
+            }
+        }
+    }
+    fn play_media(&mut self) {
+        if !self.device.available {
+            self.media_status = self.device.error.clone();
+            return;
+        }
+        let Some(a) = &self.attachment else {
+            self.media_status = "Attach audio first".into();
+            return;
+        };
+        self.render_job = None;
+        self.rendered = None;
+        if let Ok(mut p) = self.device.state.lock() {
+            if p.lanes.is_empty() {
+                p.cursor = 0;
+            }
+            p.samples.clear();
+            p.lanes = a.lanes();
+            if p.cursor >= p.frames() {
+                p.cursor = 0;
+            }
+            p.playing = true;
+            p.looping = self.looping;
+        }
+    }
+    fn media_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Stem Lab").size(24.).strong());
+            ui.label(RichText::new("LOCAL AUDIO").size(11.).color(ACCENT));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if button(ui, "+ Attach audio", false).clicked() {
+                    self.choose_media();
+                }
+            });
+        });
+        label(ui,"Listen, isolate and mix your own audio. Neural inference runs locally; nothing is uploaded.");
+        if self.media_job.is_some() {
+            egui::Frame::new()
+                .fill(PANEL)
+                .corner_radius(8.)
+                .inner_margin(12)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(self.media_status.clone());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Cancel").clicked() {
+                                if let Some(c) = &self.media_cancel {
+                                    c.store(true, std::sync::atomic::Ordering::Relaxed);
+                                }
+                                self.media_status =
+                                    "Cancelling after current inference chunk…".into();
+                            }
+                        });
+                    });
+                    if let Some(p) = self.media_progress {
+                        ui.add(egui::ProgressBar::new(p).show_percentage());
+                    }
+                });
+        } else {
+            label(ui, &self.media_status)
+        }
+        let Some(a) = &mut self.attachment else {
+            egui::Frame::new()
+                .fill(PANEL)
+                .stroke(Stroke::new(1.0_f32, BORDER))
+                .corner_radius(14.)
+                .inner_margin(32)
+                .show(ui, |ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(50.);
+                        ui.label(RichText::new("♫").size(46.).color(ACCENT));
+                        ui.label(RichText::new("Drop an MP3 or WAV here").size(21.).strong());
+                        label(ui, "or choose a file with the attachment button");
+                        ui.add_space(50.);
+                    });
+                });
+            return;
+        };
+        let mut play = false;
+        let mut pause = false;
+        let mut sync = false;
+        let mut export = None;
+        let (playing, mut cursor) = self
+            .device
+            .state
+            .lock()
+            .map(|p| {
+                (
+                    p.playing && !p.lanes.is_empty(),
+                    if p.lanes.is_empty() { 0 } else { p.cursor },
+                )
+            })
+            .unwrap_or((false, 0));
+        egui::Frame::new()
+            .fill(PANEL)
+            .stroke(Stroke::new(1.0_f32, BORDER))
+            .corner_radius(10.)
+            .inner_margin(14)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(&a.name).size(18.).strong());
+                        label(
+                            ui,
+                            format!(
+                                "{:.1} seconds · stereo · {:.1} kHz",
+                                a.source.seconds(),
+                                a.source.rate as f32 / 1000.
+                            ),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if button(ui, if playing { "Pause" } else { "Play" }, playing).clicked() {
+                            if playing {
+                                pause = true
+                            } else {
+                                play = true
+                            }
+                        }
+                        if !a.stems.is_empty() {
+                            if button(
+                                ui,
+                                if a.source_mix {
+                                    "Original mix"
+                                } else {
+                                    "Separated mix"
+                                },
+                                !a.source_mix,
+                            )
+                            .clicked()
+                            {
+                                a.source_mix = !a.source_mix;
+                                sync = true
+                            }
+                        }
+                    });
+                });
+                draw_waveform(ui, &a.source, cursor, Color32::from_rgb(116, 207, 178), 74.);
+                let r =
+                    ui.add(egui::Slider::new(&mut cursor, 0..=a.source.frames()).show_value(false));
+                if r.changed() {
+                    if let Ok(mut p) = self.device.state.lock() {
+                        if p.lanes.is_empty() {
+                            p.samples.clear();
+                            p.lanes = a.lanes();
+                        }
+                        p.cursor = cursor.min(a.source.frames());
+                    }
+                }
+                label(
+                    ui,
+                    format!(
+                        "{:02}:{:02} / {:02}:{:02}",
+                        cursor / a.source.rate as usize / 60,
+                        cursor / a.source.rate as usize % 60,
+                        a.source.seconds() as usize / 60,
+                        a.source.seconds() as usize % 60
+                    ),
+                );
+            });
+        ui.add_space(8.);
+        if a.stems.is_empty() {
+            label(
+                ui,
+                "Original mix is playable. Separate stems appear here when the model finishes.",
+            );
+        } else {
+            ui.horizontal(|ui| {
+                title(ui, "Stems");
+                label(ui, "6 neural estimates · synchronized in time");
+                if button(ui, "Instrumental", false).clicked() {
+                    a.source_mix = false;
+                    for lane in &mut a.stems {
+                        lane.mute = lane.name == "vocals";
+                        lane.solo = false;
+                    }
+                    sync = true;
+                }
+                if button(ui, "All stems", false).clicked() {
+                    a.source_mix = false;
+                    for lane in &mut a.stems {
+                        lane.mute = false;
+                        lane.solo = false;
+                    }
+                    sync = true;
+                }
+            });
+            egui::ScrollArea::vertical()
+                .id_salt("stem-lanes")
+                .max_height(460.)
+                .show(ui, |ui| {
+                    for (i, lane) in a.stems.iter_mut().enumerate() {
+                        let color = stem_color(&lane.name);
+                        let mut click_export = false;
+                        egui::Frame::new()
+                            .fill(PANEL)
+                            .stroke(Stroke::new(1.0_f32, BORDER))
+                            .inner_margin(8)
+                            .corner_radius(7.)
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.allocate_ui(Vec2::new(132., 54.), |ui| {
+                                        ui.label(
+                                            RichText::new(lane.name.to_uppercase())
+                                                .color(color)
+                                                .strong(),
+                                        );
+                                        ui.horizontal(|ui| {
+                                            if button(ui, "M", lane.mute)
+                                                .on_hover_text("Mute this stem")
+                                                .clicked()
+                                            {
+                                                lane.mute = !lane.mute;
+                                                sync = true;
+                                            }
+                                            if button(ui, "S", lane.solo)
+                                                .on_hover_text("Solo this stem")
+                                                .clicked()
+                                            {
+                                                lane.solo = !lane.solo;
+                                                sync = true;
+                                            }
+                                        });
+                                    });
+                                    let w = (ui.available_width() - 136.).max(60.);
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(w, 48.),
+                                        egui::Layout::top_down(egui::Align::Min),
+                                        |ui| {
+                                            ui.set_width(w);
+                                            draw_waveform(
+                                                ui,
+                                                &lane.audio,
+                                                cursor,
+                                                color.gamma_multiply(if lane.mute {
+                                                    0.35
+                                                } else {
+                                                    1.0
+                                                }),
+                                                48.,
+                                            );
+                                        },
+                                    );
+                                    ui.vertical(|ui| {
+                                        ui.add(
+                                            egui::Slider::new(&mut lane.gain, 0.0..=1.5)
+                                                .text("Gain"),
+                                        );
+                                        if ui.small_button("Export WAV").clicked() {
+                                            click_export = true;
+                                        }
+                                    });
+                                    if ui.input(|i| i.pointer.any_released()) {
+                                        sync = true;
+                                    }
+                                });
+                            });
+                        if click_export {
+                            export = Some(i)
+                        }
+                    }
+                });
+            label(ui,"Separation is approximate; instruments not covered by dedicated stems remain in Other.");
+        }
+        if sync {
+            self.sync_media()
+        }
+        if pause {
+            self.stop(false)
+        }
+        if play {
+            self.play_media()
+        }
+        if let Some(i) = export {
+            #[cfg(target_os = "macos")]
+            if let Some(path) = rfd::FileDialog::new()
+                .set_file_name(format!(
+                    "{}.wav",
+                    self.attachment.as_ref().unwrap().stems[i].name
+                ))
+                .save_file()
+            {
+                let lane = &self.attachment.as_ref().unwrap().stems[i];
+                self.media_status = media::write_wav(&lane.audio, &path)
+                    .map(|_| "Stem exported".into())
+                    .unwrap_or_else(|e| e);
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = i;
+                self.media_status = "Export dialog is available on macOS.".into();
+            }
+        }
+    }
+
     fn selected_valid(&mut self) {
         if self.s.track(self.selected).is_none() {
             self.selected = self.s.tracks.first().map(|t| t.id).unwrap_or(0)
@@ -109,6 +668,10 @@ impl Studio {
         }
     }
     fn start_play(&mut self) {
+        if self.media_view {
+            self.play_media();
+            return;
+        }
         if !self.device.available {
             self.status = self.device.error.clone();
             return;
@@ -151,6 +714,9 @@ impl Studio {
         }
         let prompt = std::mem::take(&mut self.draft);
         self.chat.push(("You".into(), prompt.clone()));
+        if self.media_intent(&prompt) {
+            return;
+        }
         self.pending = None;
         let s = self.s.clone();
         let cfg = self.provider.clone();
@@ -163,6 +729,8 @@ impl Studio {
         });
     }
     fn poll(&mut self, ctx: &egui::Context) {
+        self.poll_media();
+
         if let Some(rx) = &self.ai_job {
             match rx.try_recv() {
                 Ok(result) => {
@@ -194,6 +762,7 @@ impl Studio {
                     match result {
                         Ok((s, samples)) if s == self.s => {
                             if let Ok(mut p) = self.device.state.lock() {
+                                p.lanes.clear();
                                 p.samples = samples;
                                 p.cursor = self
                                     .requested_bar
@@ -239,7 +808,8 @@ impl Studio {
                 _ => {}
             }
         }
-        if self.models_job.is_some()
+        if self.media_job.is_some()
+            || self.models_job.is_some()
             || self.ai_job.is_some()
             || self.render_job.is_some()
             || self.device.state.lock().map(|p| p.playing).unwrap_or(false)
@@ -630,8 +1200,8 @@ impl Studio {
     }
     fn ai_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("✦").size(21.).color(VIOLET));
-            title(ui, "AI PRODUCER");
+            ui.label(RichText::new("✦").size(20.).color(VIOLET));
+            title(ui, "Producer");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Settings").clicked() {
                     self.settings = !self.settings
@@ -666,6 +1236,9 @@ impl Studio {
                 "openrouter/free",
                 "deepseek/deepseek-chat",
                 "openai/gpt-5-mini",
+                "openai/gpt-6.3-astra",
+                "x-ai/grok-4.7",
+                "x-ai/grok-4.6",
             ],
             Provider::OpenAI => vec!["gpt-5-mini", "gpt-5"],
             Provider::Grok => vec!["grok-4.7", "grok-4.6"],
@@ -710,7 +1283,48 @@ impl Studio {
             }
         });
         if self.settings {
-            egui::Frame::new().fill(CARD).inner_margin(8).corner_radius(5.).show(ui,|ui|{label(ui,"Model identifier");ui.text_edit_singleline(&mut self.provider.model);if provider==Provider::Qwen{label(ui,"Local endpoint");ui.text_edit_singleline(&mut self.provider.endpoint);}else if provider!=Provider::Studio{label(ui,format!("{} (session only)",provider.key_env()));ui.add(egui::TextEdit::singleline(&mut self.provider.key).password(true).hint_text("API key"));label(ui,"API billing / linked plan credits apply; no subscription login implied.");}});
+            egui::Frame::new()
+                .fill(CARD)
+                .inner_margin(8)
+                .corner_radius(5.)
+                .show(ui, |ui| {
+                    label(ui, "Model identifier");
+                    ui.text_edit_singleline(&mut self.provider.model);
+                    if provider == Provider::Qwen {
+                        label(ui, "Local endpoint");
+                        ui.text_edit_singleline(&mut self.provider.endpoint);
+                    } else if provider != Provider::Studio {
+                        label(
+                            ui,
+                            format!(
+                                "{} · {}",
+                                provider.key_env(),
+                                if self.provider.key.is_empty() {
+                                    "not connected"
+                                } else {
+                                    "key present"
+                                }
+                            ),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.provider.key)
+                                .password(true)
+                                .hint_text("API key"),
+                        );
+                        #[cfg(target_os = "macos")]
+                        if ui.button("Save to macOS Keychain").clicked() {
+                            self.status = self
+                                .provider
+                                .save_keychain()
+                                .map(|_| "Credential stored in macOS Keychain".to_owned())
+                                .unwrap_or_else(|e| e);
+                        }
+                        label(ui, "API key or eligible linked credits required.");
+                    }
+                });
+        }
+        if provider == Provider::OpenRouter {
+            label(ui,"OpenAI and Grok models also available via OpenRouter when listed; billed to OpenRouter.");
         }
         ui.separator();
         label(
@@ -721,7 +1335,38 @@ impl Studio {
                 "REMOTE API • session metadata sent only on Ask"
             },
         );
-        let space = (ui.available_height() - 185. - if self.pending.is_some() { 155. } else { 0. })
+        if let Some(a) = &self.attachment {
+            let display = a.name.clone();
+            let count = a.stems.len();
+            let mut show = false;
+            egui::Frame::new()
+                .fill(CARD)
+                .corner_radius(8.)
+                .inner_margin(9)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("♫").size(18.).color(ACCENT));
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(display).strong());
+                            label(
+                                ui,
+                                if count > 0 {
+                                    format!("{} separate stems", count)
+                                } else {
+                                    "Audio attached locally".into()
+                                },
+                            );
+                        });
+                    });
+                    if ui.button("Open stem lab").clicked() {
+                        show = true;
+                    }
+                });
+            if show {
+                self.media_view = true;
+            }
+        }
+        let space = (ui.available_height() - 220. - if self.pending.is_some() { 155. } else { 0. })
             .max(55.);
         egui::ScrollArea::vertical()
             .id_salt("ai_chat")
@@ -840,6 +1485,19 @@ impl Studio {
                 }
             }
         });
+        ui.horizontal(|ui| {
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("+").size(20.).strong())
+                        .min_size(Vec2::new(34., 32.)),
+                )
+                .on_hover_text("Attach MP3 or WAV for local stem separation")
+                .clicked()
+            {
+                self.choose_media();
+            }
+            label(ui, "Attach audio · auto separate");
+        });
         ui.add(
             egui::TextEdit::multiline(&mut self.draft)
                 .desired_rows(3)
@@ -948,6 +1606,9 @@ impl Studio {
 impl eframe::App for Studio {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
+        if let Some(path) = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone())) {
+            self.attach_media(path);
+        }
         self.selected_valid();
         if !ctx.wants_keyboard_input() {
             if ctx.input(|i| i.key_pressed(egui::Key::Space)) {
@@ -976,9 +1637,17 @@ impl eframe::App for Studio {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("CADENCE").size(21.).strong().color(ACCENT));
-                    label(ui, "STUDIO / 02");
+                    label(ui, "STUDIO / 03");
                     ui.separator();
                     ui.label(RichText::new(&self.s.title).size(17.).strong());
+                    if button(ui, "Arrangement", !self.media_view).clicked() {
+                        self.media_view = false;
+                        self.stop(true);
+                    }
+                    if button(ui, "Stem Lab", self.media_view).clicked() {
+                        self.media_view = true;
+                        self.stop(true);
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if button(ui, "Project files", false).clicked() {
                             self.files = true
@@ -1025,13 +1694,28 @@ impl eframe::App for Studio {
                     ui.label(
                         RichText::new(format!(
                             "{:02}.{:02}",
-                            cursor / bar + 1,
-                            (cursor % bar) * 4 / bar + 1
+                            if self.media_view {
+                                cursor / self.device.rate as usize / 60
+                            } else {
+                                cursor / bar + 1
+                            },
+                            if self.media_view {
+                                cursor / self.device.rate as usize % 60
+                            } else {
+                                (cursor % bar) * 4 / bar + 1
+                            }
                         ))
                         .font(egui::FontId::monospace(20.))
                         .color(ACCENT),
                     );
-                    label(ui, "BAR.BEAT");
+                    label(
+                        ui,
+                        if self.media_view {
+                            "MIN.SEC"
+                        } else {
+                            "BAR.BEAT"
+                        },
+                    );
                     ui.separator();
                     ui.add(
                         egui::DragValue::new(&mut self.s.bpm)
@@ -1109,6 +1793,10 @@ impl eframe::App for Studio {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG).inner_margin(14))
             .show(ctx, |ui| {
+                if self.media_view {
+                    self.media_panel(ui);
+                    return;
+                }
                 self.timeline(ui);
                 ui.add_space(12.);
                 ui.horizontal(|ui| {
@@ -1130,10 +1818,60 @@ impl eframe::App for Studio {
         if self.files {
             self.file_panel(ctx)
         }
+        if self.media_path_open {
+            let mut open = self.media_path_open;
+            egui::Window::new("Attach audio")
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    label(ui, "MP3 or WAV path");
+                    ui.text_edit_singleline(&mut self.media_path);
+                    if ui.button("Attach and separate").clicked() {
+                        let path = PathBuf::from(&self.media_path);
+                        self.attach_media(path);
+                        self.media_path_open = false;
+                    }
+                });
+            self.media_path_open &= open;
+        }
     }
 }
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    if args.len() == 3 && args[1] == "--verify-provider" {
+        let provider = match args[2].as_str() {
+            "qwen" => Provider::Qwen,
+            "openrouter" => Provider::OpenRouter,
+            "openai" => Provider::OpenAI,
+            "grok" => Provider::Grok,
+            _ => Provider::Studio,
+        };
+        let cfg = ProviderSettings::new(provider);
+        let session = Session::default();
+        match ai::ask(
+            &cfg,
+            &session,
+            "Set tempo to exactly 124 BPM. Do not change anything else.",
+        ) {
+            Ok(plan) => {
+                let after = ai::apply_plan(&session, &plan).expect("invalid verification plan");
+                if after.bpm != 124.0 {
+                    eprintln!("Provider returned a plan but did not apply requested tempo");
+                    std::process::exit(2)
+                }
+                println!(
+                    "{} / {}: verified structured tempo tool, {} actions",
+                    provider.label(),
+                    cfg.model,
+                    plan.actions.len()
+                );
+            }
+            Err(e) => {
+                eprintln!("Provider check failed: {e}");
+                std::process::exit(1)
+            }
+        }
+        return Ok(());
+    }
     if args.len() == 3 && args[1] == "--bounce" {
         audio::export(&Session::default(), Path::new(&args[2])).expect("bounce failed");
         return Ok(());

@@ -202,16 +202,23 @@ pub fn export(s: &Session, path: &Path) -> Result<(), String> {
 #[derive(Default)]
 pub struct Playback {
     pub samples: Vec<f32>,
+    pub lanes: Vec<crate::media::Lane>,
     pub cursor: usize,
     pub playing: bool,
     pub looping: bool,
 }
 impl Playback {
+    pub fn frames(&self) -> usize {
+        self.lanes
+            .first()
+            .map(|l| l.audio.frames())
+            .unwrap_or(self.samples.len() / 2)
+    }
     pub fn next(&mut self) -> [f32; 2] {
-        if !self.playing || self.samples.is_empty() {
+        if !self.playing || self.frames() == 0 {
             return [0.0, 0.0];
         }
-        if self.cursor >= self.samples.len() / 2 {
+        if self.cursor >= self.frames() {
             if self.looping {
                 self.cursor = 0
             } else {
@@ -219,10 +226,14 @@ impl Playback {
                 return [0., 0.];
             }
         }
-        let x = [
-            self.samples[self.cursor * 2],
-            self.samples[self.cursor * 2 + 1],
-        ];
+        let x = if self.lanes.is_empty() {
+            [
+                self.samples[self.cursor * 2],
+                self.samples[self.cursor * 2 + 1],
+            ]
+        } else {
+            crate::media::mixed_frame(&self.lanes, self.cursor)
+        };
         self.cursor += 1;
         x
     }
@@ -377,6 +388,7 @@ mod tests {
     fn transport_stops_or_loops() {
         let mut p = Playback {
             samples: vec![0.2, 0.3, 0.4, 0.5],
+            lanes: vec![],
             cursor: 0,
             playing: true,
             looping: false,
