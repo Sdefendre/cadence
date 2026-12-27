@@ -27,7 +27,7 @@ impl ClipAudio {
             return Err("Invalid stereo audio".into());
         }
         let frames = samples.len() / 2;
-        let bins = 256.min(frames).max(1);
+        let bins = (frames / (rate as usize / 80)).clamp(256, 4096).min(frames);
         let mut peaks = vec![0f32; bins];
         for (i, l_r) in samples.chunks_exact(2).enumerate() {
             let j = i * bins / frames;
@@ -151,8 +151,10 @@ impl Lane {
         }
     }
 }
-pub fn mixed_frame(lanes: &[Lane], idx: usize) -> [f32; 2] {
-    let solo = lanes.iter().any(|l| l.solo && !l.mute);
+pub fn has_solo(lanes: &[Lane]) -> bool {
+    lanes.iter().any(|l| l.solo && !l.mute)
+}
+pub fn mixed_frame(lanes: &[Lane], idx: usize, solo: bool) -> [f32; 2] {
     let mut v = [0., 0.];
     for l in lanes {
         if l.mute || (solo && !l.solo) || idx >= l.audio.frames() {
@@ -162,7 +164,7 @@ pub fn mixed_frame(lanes: &[Lane], idx: usize) -> [f32; 2] {
             *x += l.audio.samples[idx * 2 + i] * l.gain
         }
     }
-    [v[0].clamp(-1., 1.), v[1].clamp(-1., 1.)]
+    v
 }
 pub enum MediaEvent {
     Decoded {
@@ -530,13 +532,13 @@ mod tests {
     fn live_mute_solo() {
         let a = ClipAudio::new(vec![0.2, 0.3, 0.1, 0.2], 44100).unwrap();
         let mut lanes = vec![Lane::new("vocals", a.clone()), Lane::new("drums", a)];
-        assert_eq!(mixed_frame(&lanes, 0), [0.4, 0.6]);
+        assert_eq!(mixed_frame(&lanes, 0, has_solo(&lanes)), [0.4, 0.6]);
         lanes[0].mute = true;
-        assert_eq!(mixed_frame(&lanes, 0), [0.2, 0.3]);
+        assert_eq!(mixed_frame(&lanes, 0, has_solo(&lanes)), [0.2, 0.3]);
         lanes[0].mute = false;
         lanes[1].solo = true;
-        assert_eq!(mixed_frame(&lanes, 0), [0.2, 0.3]);
-        assert_eq!(mixed_frame(&lanes, 2), [0., 0.]);
+        assert_eq!(mixed_frame(&lanes, 0, has_solo(&lanes)), [0.2, 0.3]);
+        assert_eq!(mixed_frame(&lanes, 2, has_solo(&lanes)), [0., 0.]);
     }
     #[test]
     fn actual_mp3_decodes_for_preview() {

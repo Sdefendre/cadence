@@ -117,7 +117,7 @@ fn add_sample(
     }
     Ok(())
 }
-pub fn render(s: &Session, sr: u32) -> Result<Vec<f32>, String> {
+pub fn render_tracks(s: &Session, sr: u32) -> Result<Vec<f32>, String> {
     s.validate()?;
     let bar = frames_per_bar(s.bpm, sr);
     let mut out = vec![0.0; bar * s.bars * 2];
@@ -176,13 +176,27 @@ pub fn render(s: &Session, sr: u32) -> Result<Vec<f32>, String> {
             }
         }
     }
+    Ok(out)
+}
+#[cfg(test)]
+fn render(s: &Session, sr: u32) -> Result<Vec<f32>, String> {
+    let mut out = render_tracks(s, sr)?;
     for x in &mut out {
         *x = (*x * s.master).clamp(-1.0, 1.0);
     }
     Ok(out)
 }
 pub fn export(s: &Session, path: &Path) -> Result<(), String> {
-    let samples = render(s, SAMPLE_RATE)?;
+    export_mix(s, &[], path)
+}
+pub fn export_mix(s: &Session, lanes: &[crate::media::Lane], path: &Path) -> Result<(), String> {
+    let mut playback = Playback::default();
+    playback.replace_session(render_tracks(s, SAMPLE_RATE)?, s);
+    for lane in lanes {
+        let mut lane = lane.clone();
+        lane.audio = lane.audio.resample(SAMPLE_RATE)?;
+        playback.lanes.push(lane);
+    }
     let mut w = hound::WavWriter::create(
         path,
         hound::WavSpec {
@@ -193,32 +207,70 @@ pub fn export(s: &Session, path: &Path) -> Result<(), String> {
         },
     )
     .map_err(|e| e.to_string())?;
-    for v in samples {
-        w.write_sample((v * 32767.0) as i16)
-            .map_err(|e| e.to_string())?;
+    for frame in 0..playback.frames() {
+        for v in playback.frame_at(frame) {
+            w.write_sample((v * 32767.0) as i16)
+                .map_err(|e| e.to_string())?;
+        }
     }
     w.finalize().map_err(|e| e.to_string())
 }
-#[derive(Default)]
 pub struct Playback {
     pub samples: Vec<f32>,
     pub lanes: Vec<crate::media::Lane>,
     pub cursor: usize,
     pub playing: bool,
     pub looping: bool,
+    master: f32,
+    session_solo: bool,
+}
+impl Default for Playback {
+    fn default() -> Self {
+        Self {
+            samples: vec![],
+            lanes: vec![],
+            cursor: 0,
+            playing: false,
+            looping: false,
+            master: 1.0,
+            session_solo: false,
+        }
+    }
 }
 impl Playback {
+    pub fn replace_session(&mut self, samples: Vec<f32>, s: &Session) {
+        self.samples = samples;
+        self.master = s.master;
+        self.session_solo = s.tracks.iter().any(|t| t.solo && !t.mute);
+    }
+
     pub fn frames(&self) -> usize {
         self.lanes
-            .first()
+            .iter()
             .map(|l| l.audio.frames())
-            .unwrap_or(self.samples.len() / 2)
+            .fold(self.samples.len() / 2, usize::max)
+    }
+
+    fn frame_at(&self, frame: usize) -> [f32; 2] {
+        let stem_solo = crate::media::has_solo(&self.lanes);
+        let stem_mix = if stem_solo || !self.session_solo {
+            crate::media::mixed_frame(&self.lanes, frame, stem_solo)
+        } else {
+            [0.; 2]
+        };
+        let mut out = stem_mix;
+        if (self.session_solo || !stem_solo) && frame < self.samples.len() / 2 {
+            out[0] += self.samples[frame * 2];
+            out[1] += self.samples[frame * 2 + 1];
+        }
+        out.map(|sample| (sample * self.master).clamp(-1., 1.))
     }
     pub fn next(&mut self) -> [f32; 2] {
-        if !self.playing || self.frames() == 0 {
+        let frames = self.frames();
+        if !self.playing || frames == 0 {
             return [0.0, 0.0];
         }
-        if self.cursor >= self.frames() {
+        if self.cursor >= frames {
             if self.looping {
                 self.cursor = 0
             } else {
@@ -226,14 +278,7 @@ impl Playback {
                 return [0., 0.];
             }
         }
-        let x = if self.lanes.is_empty() {
-            [
-                self.samples[self.cursor * 2],
-                self.samples[self.cursor * 2 + 1],
-            ]
-        } else {
-            crate::media::mixed_frame(&self.lanes, self.cursor)
-        };
+        let x = self.frame_at(self.cursor);
         self.cursor += 1;
         x
     }
@@ -247,6 +292,17 @@ pub struct AudioDevice {
     _stream: Option<cpal::Stream>,
 }
 impl AudioDevice {
+    #[cfg(test)]
+    pub fn simulated() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(Playback::default())),
+            rate: 8000,
+            available: true,
+            error: String::new(),
+            #[cfg(target_os = "macos")]
+            _stream: None,
+        }
+    }
     #[cfg(not(target_os = "macos"))]
     pub fn open() -> Self {
         Self {
@@ -388,10 +444,8 @@ mod tests {
     fn transport_stops_or_loops() {
         let mut p = Playback {
             samples: vec![0.2, 0.3, 0.4, 0.5],
-            lanes: vec![],
-            cursor: 0,
             playing: true,
-            looping: false,
+            ..Default::default()
         };
         assert_eq!(p.next(), [0.2, 0.3]);
         assert_eq!(p.next(), [0.4, 0.5]);
@@ -400,6 +454,32 @@ mod tests {
         p.playing = true;
         p.looping = true;
         assert_eq!(p.next(), [0.2, 0.3]);
+    }
+    #[test]
+    fn arrangement_mixes_overlapping_tracks_and_stems_and_keeps_the_audio_tail() {
+        use crate::media::{ClipAudio, Lane};
+        let mut session = Session::default();
+        session.master = 0.5;
+        let stem = ClipAudio::new(vec![0.25; 6], 8000).unwrap();
+        let mut player = Playback {
+            lanes: vec![Lane::new("vocals", stem)],
+            playing: true,
+            looping: true,
+            ..Default::default()
+        };
+        player.replace_session(vec![0.5; 4], &session);
+        assert_eq!(player.frames(), 3);
+        assert_eq!(player.next(), [0.375; 2]);
+        assert_eq!(player.next(), [0.375; 2]);
+        assert_eq!(player.next(), [0.125; 2]);
+        assert_eq!(player.next(), [0.375; 2]);
+
+        player.lanes[0].solo = true;
+        assert_eq!(player.next(), [0.125; 2]);
+        player.lanes[0].solo = false;
+        session.tracks[0].solo = true;
+        player.replace_session(vec![0.5; 6], &session);
+        assert_eq!(player.next(), [0.25; 2]);
     }
     #[test]
     fn original_wav_import_and_export() {

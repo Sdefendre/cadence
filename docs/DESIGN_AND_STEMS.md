@@ -6,7 +6,7 @@
 - [Apple Human Interface Guidelines for macOS](https://developer.apple.com/design/human-interface-guidelines/designing-for-macos): preserve native window chrome, use familiar file-selection behavior, keyboard access, and a dedicated workspace suited to complex desktop tasks.
 - [egui / eframe](https://github.com/emilk/egui): retain the tested Rust UI foundation rather than replace it with a web view or rewrite the app solely for aesthetics.
 
-Cadence 0.3 implements these principles through a separate Stem Lab tab, a compact native toolbar, a single main attachment action, local progress feedback, actual peak-derived waveforms, standard file selection and drag/drop, labeled mute/solo controls and a clear distinction between source and separated playback. The AI panel remains available without crowding the main analysis workspace.
+Cadence 0.3 implements these principles through a shared Arrangement timeline, a compact native toolbar, a single main attachment action, local progress feedback, actual peak-derived waveforms, standard file selection and drag/drop, labeled mute/solo controls and a clear distinction between source and separated playback. The AI panel remains available without crowding the main analysis workspace.
 
 ## Model and privacy
 
@@ -14,7 +14,7 @@ The default feature integrates [demucs-rs v0.3.5](https://github.com/nikhilunni/
 
 Attachments are decoded locally with Symphonia. The original mix is available inside Cadence as soon as decoding succeeds, even while separation proceeds. The model estimates vocals, drums, bass, guitar, piano and other; it cannot perfectly recover every arbitrary instrument. All stems share their timing, and controls mute/solo or change gain in the callback rather than rerendering a track. The original is retained for A/B comparison. Only the attached audio is processed, never fetched from external music services.
 
-For a private instrumental preview, click Instrumental or mute vocals. Each separated stem can be exported as a WAV using the native save dialog. Attachments up to six minutes are supported in this alpha; processing speed depends on device and initial model loading. No Python runtime or paid AI is required for separation. The local model may take time and consume compute; cancel stops future chunks. Failed inference never produces invented stems, and the original remains available.
+For a private instrumental preview, click Instrumental or mute vocals. Right-click a stem’s row label to adjust gain or export it as a WAV using the native save dialog. Attachments up to six minutes are supported in this alpha; processing speed depends on device and initial model loading. No Python runtime or paid AI is required for separation. The local model may take time and consume compute; cancel stops future chunks. Failed inference never produces invented stems, and the original remains available.
 
 ## Credential handling
 

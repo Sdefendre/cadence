@@ -18,7 +18,7 @@ A standalone executable is under target/debug/cadence. The app uses native egui 
 - Add synth tracks, click a bar to create or select its own 16-step clip, right click clips or track headers to clear/duplicate/remove. Per-bar patterns are independently editable.
 - Edit notes, velocity and octave in the step editor or piano roll. Use gain, pan, mute, solo and master controls in the mixer. Tempo, length, key and swing affect synthesis.
 - Play, pause, stop, loop and seek by clicking the bar ruler. Playback renders the current session on a worker; edits during playback apply on the next Play. Space toggles transport if a text field isn't focused; Command-Z / Shift-Command-Z undo/redo.
-- Project Files: save/open JSON sessions, import user-provided mono or stereo WAV audio as an audio track at the selected bar, export 44.1 kHz stereo PCM WAV. Keep imported source files at their local paths; JSON sessions reference them rather than copying bytes. Imported samples are not sent to AI services. Use Stem Lab to separate user-provided MP3/WAV. There is no reconstruction-from-song-title feature.
+- Project Files: save/open JSON sessions, import user-provided mono or stereo WAV audio as an audio track at the selected bar, export 44.1 kHz stereo PCM WAV. Keep imported source files at their local paths; JSON sessions reference them rather than copying bytes. Imported samples are not sent to AI services. Use + Attach audio to separate a local MP3 or WAV. There is no reconstruction-from-song-title feature.
 - AI Producer: select a provider and model, type an instruction, review the validated tool-call proposal, then Apply. The AI can add/remove/rename tracks, edit/copy/clear individual clips and notes, edit mixer, tempo, key, swing, master and length, or control play/stop, loop and seek. All session edits are transactional and undoable. If the session changes while the AI is working, the stale proposal cannot overwrite it.
 
 ## Model support
@@ -31,7 +31,7 @@ A standalone executable is under target/debug/cadence. The app uses native egui 
 | OpenAI | `OPENAI_API_KEY`, official Responses API. Eligible ChatGPT Pro/Business users may activate linked API credits separately; a subscription is not an API key. |
 | Grok | `XAI_API_KEY`, official xAI Responses API. Direct SuperGrok/X subscription authentication is not wired; API billing applies. |
 
-Credentials stay segregated by provider in memory, provider-specific environment variables, or the app’s dedicated macOS Keychain items; never saved into sessions. Selecting a remote provider does not send any requests by itself. Refresh model list uses the provider metadata endpoint; Ask sends the prompt and symbolic session metadata only, not audio files or local source paths. No automatic paid fallback. Subscription authentication requires the provider's supported integration and is not represented as working if unavailable.
+Credentials stay segregated by provider in memory, provider-specific environment variables, or the app’s dedicated macOS Keychain items; never saved into sessions. Selecting a remote provider does not send any requests by itself. Refresh model list uses the provider metadata endpoint; Ask sends the prompt and symbolic session metadata and neutral local playback state, not audio files or local source paths. No automatic paid fallback. Subscription authentication requires the provider's supported integration and is not represented as working if unavailable.
 
 ## Tests and limitations
 
@@ -40,16 +40,16 @@ cargo test --locked
 cargo run --locked -- --bounce /tmp/cadence-original-preview.wav
 ```
 
-The starter synth sketch is original procedural material. No copyrighted recordings are bundled. This is a functional first producer-oriented alpha, not a full commercial DAW: live recording, plugin hosting, automation envelopes, true non-destructive sample trimming/time-stretching, MIDI device input, and per-track effects are not yet implemented. No remote-model inference has been charged or validated during this build.
+The starter synth sketch is original procedural material. No copyrighted recordings are bundled. This is a functional first producer-oriented alpha, not a full commercial DAW: live recording, plugin hosting, automation envelopes, true non-destructive sample trimming/time-stretching, MIDI device input, and per-track effects are not yet implemented. Earlier 0.3 checks verified a structured tempo change with DeepSeek via OpenRouter and a response from local Qwen. Direct OpenAI and xAI and live remote Stem Lab commands remain unverified. The optional verification command below makes a live, potentially billable request.
 
 ## Developer docs
 
 - [Architecture and verification](docs/ARCHITECTURE.md)
 - [AI provider configuration and edit tools](docs/AI_TOOLS.md)
 
-### Stem Lab (0.3)
+### Attached audio and stems
 
-Use the + beside the AI composer, or drag your own MP3/WAV onto Cadence. The native audio attachment previews immediately, then local HTDemucs estimates six synchronized stems. Use Instrumental to mute vocals, or individual M/S buttons, a live gain fader and the waveform seek display. Source audio remains on the device. [Design and separation details](docs/DESIGN_AND_STEMS.md).
+Use + Attach audio, the + beside the Producer composer, or drag an MP3 or WAV into Cadence. The original waveform starts at bar 1 on the Arrangement grid. When local separation finishes, the six aligned stems appear as individual tracks. Play, seek, and loop all tracks together. Use the stem row’s mute or solo buttons and right-click its label for gain or WAV export. Project Files exports the full stereo mix. Attached media stays in memory for the current project. To keep a stem in a saved project, export it as WAV and import that file as an audio track. The original stays selected until you switch mixes or use a stem control. Try “play original”, “seek to 0:30”, “separation status”, “mute vocals”, “solo drums” or “pause”. These commands run locally. Provider proposals require Apply. Source audio remains on the device. [Design and separation details](docs/DESIGN_AND_STEMS.md).
 
 On macOS, API keys may be stored using the masked Settings field and Save to macOS Keychain. The app reads its own provider-specific Keychain entries. OpenRouter also offers eligible OpenAI and Grok models; those requests are billed by OpenRouter.
 
