@@ -610,6 +610,26 @@ impl Studio {
             }
         }
     }
+    fn seek_arrangement(&mut self, bar: usize) {
+        self.bar = bar.min(self.s.bars - 1);
+        self.requested_bar = Some(self.bar);
+        if let Some(rendered) = self.rendered.as_ref().filter(|s| self.bar < s.bars) {
+            if let Ok(mut p) = self.device.state.lock() {
+                p.cursor = self.bar * frames_per_bar(rendered.bpm, self.device.rate);
+                if rendered.bpm == self.s.bpm {
+                    self.requested_bar = None;
+                }
+            }
+        }
+    }
+    fn arrangement_clock(&self, cursor: usize, playing: bool) -> (usize, usize) {
+        if let Some(bar) = self.requested_bar.filter(|_| !playing) {
+            let bar_frames = frames_per_bar(self.s.bpm, self.device.rate).max(1);
+            return (bar.min(self.s.bars - 1) * bar_frames, bar_frames);
+        }
+        let bpm = self.rendered.as_ref().map_or(self.s.bpm, |s| s.bpm);
+        (cursor, frames_per_bar(bpm, self.device.rate).max(1))
+    }
     fn start_play(&mut self) {
         if self.media_view {
             self.play_media();
@@ -624,7 +644,10 @@ impl Studio {
         }
         if self.rendered.as_ref() == Some(&self.s) {
             if let Ok(mut p) = self.device.state.lock() {
-                if p.cursor >= p.samples.len() / 2 {
+                if let Some(bar) = self.requested_bar.take() {
+                    p.cursor =
+                        bar.min(self.s.bars - 1) * frames_per_bar(self.s.bpm, self.device.rate);
+                } else if p.cursor >= p.samples.len() / 2 {
                     p.cursor = 0
                 }
                 p.playing = true;
@@ -644,6 +667,9 @@ impl Studio {
     }
     fn stop(&mut self, reset: bool) {
         self.render_job = None;
+        if reset {
+            self.requested_bar = None;
+        }
         if let Ok(mut p) = self.device.state.lock() {
             p.playing = false;
             if reset {
@@ -708,7 +734,9 @@ impl Studio {
                                 p.cursor = self
                                     .requested_bar
                                     .take()
-                                    .map(|b| b * frames_per_bar(s.bpm, self.device.rate))
+                                    .map(|b| {
+                                        b.min(s.bars - 1) * frames_per_bar(s.bpm, self.device.rate)
+                                    })
                                     .unwrap_or(p.cursor)
                                     .min(p.samples.len() / 2 - 1);
                                 p.looping = self.looping;
@@ -749,11 +777,14 @@ impl Studio {
                 _ => {}
             }
         }
-        if self.media_job.is_some()
+        let playing = self.device.state.lock().map(|p| p.playing).unwrap_or(false);
+        if playing && !self.media_view {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        } else if self.media_job.is_some()
             || self.models_job.is_some()
             || self.ai_job.is_some()
             || self.render_job.is_some()
-            || self.device.state.lock().map(|p| p.playing).unwrap_or(false)
+            || playing
         {
             ctx.request_repaint_after(Duration::from_millis(32));
         }
@@ -797,14 +828,8 @@ impl Studio {
         });
         let head = 176.0;
         let cell = ((ui.available_width() - head - 18.) / self.s.bars as f32).clamp(42., 100.);
+        let spacing = ui.spacing().item_spacing.x;
         let w = head + cell * self.s.bars as f32;
-        let (cursor, playing) = self
-            .device
-            .state
-            .lock()
-            .map(|p| (p.cursor, p.playing))
-            .unwrap_or((0, false));
-        let position = cursor as f32 / frames_per_bar(self.s.bpm, self.device.rate).max(1) as f32;
         egui::Frame::new()
             .fill(PANEL)
             .stroke(Stroke::new(1.0_f32, BORDER))
@@ -813,16 +838,30 @@ impl Studio {
             .show(ui, |ui| {
                 egui::ScrollArea::both()
                     .id_salt("arrange")
-                    .max_height(310.)
+                    .max_height(320.)
                     .show(ui, |ui| {
                         ui.set_min_width(w);
-                        ui.horizontal(|ui| {
-                            ui.allocate_ui(Vec2::new(head - 6., 25.), |ui| {
-                                label(ui, "TRACK / INSTRUMENT")
-                            });
+                        let ruler = ui.horizontal(|ui| {
+                            let (header, _) = ui.allocate_exact_size(
+                                Vec2::new(head - spacing, 25.),
+                                Sense::hover(),
+                            );
+                            ui.painter().text(
+                                header.left_center(),
+                                Align2::LEFT_CENTER,
+                                "TRACK / INSTRUMENT",
+                                egui::FontId::proportional(12.),
+                                MUTED,
+                            );
+                            let start = ui.next_widget_position().x;
                             for b in 0..self.s.bars {
-                                let (rect, res) = ui
-                                    .allocate_exact_size(Vec2::new(cell - 6., 25.), Sense::click());
+                                let (rect, res) = ui.allocate_exact_size(
+                                    Vec2::new(cell - spacing, 25.),
+                                    Sense::click(),
+                                );
+                                if res.clicked() {
+                                    self.seek_arrangement(b);
+                                }
                                 let fill = if b == self.bar {
                                     Color32::from_rgb(42, 75, 69)
                                 } else {
@@ -836,17 +875,8 @@ impl Studio {
                                     egui::FontId::monospace(11.),
                                     if b == self.bar { ACCENT } else { MUTED },
                                 );
-                                if res.clicked() {
-                                    self.bar = b;
-                                    if self.rendered.as_ref() == Some(&self.s) {
-                                        if let Ok(mut p) = self.device.state.lock() {
-                                            p.cursor =
-                                                (b * frames_per_bar(self.s.bpm, self.device.rate))
-                                                    .min(p.samples.len() / 2);
-                                        }
-                                    }
-                                }
                             }
+                            start
                         });
                         let ids: Vec<u64> = self.s.tracks.iter().map(|t| t.id).collect();
                         let mut remove = None;
@@ -858,8 +888,10 @@ impl Studio {
                             let color = tint(t.instrument);
                             let selected = self.selected == id;
                             ui.horizontal(|ui| {
-                                let (r, res) = ui
-                                    .allocate_exact_size(Vec2::new(head - 6., 52.), Sense::click());
+                                let (r, res) = ui.allocate_exact_size(
+                                    Vec2::new(head - spacing, 52.),
+                                    Sense::click(),
+                                );
                                 ui.painter().rect_filled(
                                     r,
                                     5.,
@@ -932,7 +964,7 @@ impl Studio {
                                 }
                                 for b in 0..bars {
                                     let (r, res) = ui.allocate_exact_size(
-                                        Vec2::new(cell - 6., 52.),
+                                        Vec2::new(cell - spacing, 52.),
                                         Sense::click(),
                                     );
                                     let clip = &t.clips[b];
@@ -1009,13 +1041,6 @@ impl Studio {
                                             StrokeKind::Inside,
                                         );
                                     }
-                                    if playing && position.floor() as usize == b {
-                                        let x = r.left() + (position.fract() * r.width());
-                                        ui.painter().line_segment(
-                                            [Pos2::new(x, r.top()), Pos2::new(x, r.bottom())],
-                                            Stroke::new(1.5_f32, Color32::WHITE),
-                                        );
-                                    }
                                     if res.clicked() {
                                         self.selected = id;
                                         self.bar = b;
@@ -1039,6 +1064,22 @@ impl Studio {
                             });
                             self.changed(before);
                         }
+                        let (cursor, playing) = self
+                            .device
+                            .state
+                            .lock()
+                            .map(|p| (p.cursor, p.playing))
+                            .unwrap_or((0, false));
+                        let (cursor, bar_frames) = self.arrangement_clock(cursor, playing);
+                        let bars = cursor as f32 / bar_frames as f32;
+                        let x = ruler.inner + (bars * cell).min(cell * self.s.bars as f32 - 1.);
+                        ui.painter().line_segment(
+                            [
+                                Pos2::new(x, ruler.response.rect.top()),
+                                Pos2::new(x, ui.min_rect().bottom()),
+                            ],
+                            Stroke::new(1.5_f32, Color32::WHITE),
+                        );
                         if let Some(id) = remove {
                             let before = self.s.clone();
                             self.s.tracks.retain(|t| t.id != id);
@@ -1401,15 +1442,7 @@ impl Studio {
                                     }
                                 }
                                 if let Some(b) = bar {
-                                    self.bar = (*b - 1).min(self.s.bars - 1);
-                                    self.requested_bar = Some(self.bar);
-                                    if self.rendered.as_ref() == Some(&self.s) {
-                                        if let Ok(mut p) = self.device.state.lock() {
-                                            p.cursor = (self.bar
-                                                * frames_per_bar(self.s.bpm, self.device.rate))
-                                            .min(p.samples.len() / 2);
-                                        }
-                                    }
+                                    self.seek_arrangement(*b - 1);
                                 }
                                 if let Some(start) = play {
                                     if *start {
@@ -1641,7 +1674,11 @@ impl eframe::App for Studio {
                         }
                     }
                     ui.separator();
-                    let bar = frames_per_bar(self.s.bpm, self.device.rate).max(1);
+                    let (cursor, bar) = if self.media_view {
+                        (cursor, 1)
+                    } else {
+                        self.arrangement_clock(cursor, playing)
+                    };
                     ui.label(
                         RichText::new(format!(
                             "{:02}.{:02}",
