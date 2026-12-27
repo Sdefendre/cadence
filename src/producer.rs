@@ -23,7 +23,7 @@ pub enum Control {
 
 impl Attachment {
     pub fn mix(&self) -> &'static str {
-        if self.source_mix {
+        if self.using_original() {
             "Original"
         } else {
             "Separated"
@@ -240,17 +240,13 @@ impl Studio {
                     return Err(self.device.error.clone());
                 }
                 let mix = a.mix();
-                self.play_media();
+                self.start_play();
                 self.reveal_audio = true;
-                return Ok(format!("Playing {mix} mix."));
+                return Ok(format!("Playing Arrangement with {mix} audio."));
             }
             Pause {} => {
-                let mut p = self.device.state.lock().map_err(|_| "Player unavailable")?;
-                if p.lanes.is_empty() {
-                    return Ok("Attachment is already paused.".into());
-                }
-                p.playing = false;
-                return Ok("Audio paused.".into());
+                self.stop(false);
+                return Ok("Arrangement paused.".into());
             }
             Seek { seconds } => {
                 if !seconds.is_finite()
@@ -261,7 +257,7 @@ impl Studio {
                 }
                 let cursor = (seconds * a.source.rate as f64) as usize;
                 let mix = a.mix();
-                self.seek_media(cursor);
+                self.seek_frame(cursor);
                 self.reveal_audio = true;
                 return Ok(format!("{mix} mix at {seconds:.2} s."));
             }
@@ -360,6 +356,8 @@ mod tests {
     }
     fn attached() -> Studio {
         let mut s = Studio::with_device(AudioDevice::simulated());
+        s.s.tracks.clear();
+        s.s.master = 1.;
         s.audio_id = 7;
         let (tx, rx) = std::sync::mpsc::channel();
         s.media_job = Some(rx);
@@ -369,7 +367,11 @@ mod tests {
         })
         .unwrap();
         s.poll_media();
-        ask(&mut s, "Can you play the attached MP3?");
+        ask(&mut s, "play original");
+        while s.render_job.is_some() {
+            s.poll(&eframe::egui::Context::default());
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         ask(&mut s, "seek to 0.5 seconds");
         ask(&mut s, "solo vocals");
         assert!(s.status.contains("separating"));

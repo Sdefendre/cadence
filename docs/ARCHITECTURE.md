@@ -3,7 +3,7 @@
 Cadence is a Rust desktop app. egui/eframe owns the native window and UI; cpal drives CoreAudio on macOS. The project model is independent of the presentation layer and network providers.
 
 - `session.rs`: session, instruments, per-bar 16-step clips, persistent JSON, local WAV references and undo history.
-- `audio.rs`: stereo synthesis, velocity, scale-degree pitch, per-track pan/gain, mute/solo, sample resampling, swing, WAV export and playback cursor. Rendering takes place on a background worker before playback; no network is involved.
+- `audio.rs`: stereo synthesis, velocity, scale-degree pitch, per-track pan/gain, mute/solo, sample resampling, swing, WAV export and playback cursor. The background worker renders session tracks. Playback mixes that buffer with the live attachment lanes at the same sample position, then applies master gain. The stereo export uses the same mix.
 - `ai.rs`: provider-specific credentials and endpoints, model discovery, structured tool proposals, transaction validation and safe application. Remote calls transmit symbolic session metadata and prompts, never the source-file path or audio bytes.
 - `main.rs`: DAW arrangement, step editor, piano roll, mixer, model dropdown, chat panel and user-approved edits.
 
