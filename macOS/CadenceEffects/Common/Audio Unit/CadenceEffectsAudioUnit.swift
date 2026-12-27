@@ -591,7 +591,11 @@ public class CadenceEffectsAudioUnit: AUAudioUnit, @unchecked Sendable {
         var values = factory.resetsOthers ? defaults : [:]
         values.merge(factory.values) { _, new in new }
         for (address, value) in values {
-          parameterTree?.parameter(withAddress: address)?.value = value
+          // `AUParameter.value` can be cached by an out-of-process host.  Notify the tree so
+          // automation and views see this preset change, and also update the DSP immediately
+          // so the implementor value provider cannot report the previous patch in between.
+          parameterTree?.parameter(withAddress: address)?.setValue(value, originator: nil)
+          kernel.pointee.setParameter(address, value)
         }
       } else {
         // One of the user's presets: the system keeps its saved state; apply it.
@@ -638,8 +642,13 @@ public class CadenceEffectsAudioUnit: AUAudioUnit, @unchecked Sendable {
   }
 
   public override func deallocateRenderResources() {
-    pitchReporter?.cancel()
-    pitchReporter = nil
+    if let reporter = pitchReporter {
+      reporter.cancel()
+      pitchReporter = nil
+      // An offline bounce may finish before the first timer tick. Flush the final
+      // measurement while the kernel still owns it and drain in-flight callbacks.
+      pitchQueue.sync { publishPitch() }
+    }
     kernel.pointee.deInitialize()
     inputBus.pointee.deallocateRenderResources()
     outputBuffer.pointee.deallocateRenderResources()
@@ -649,22 +658,31 @@ public class CadenceEffectsAudioUnit: AUAudioUnit, @unchecked Sendable {
   // MARK: - Tuner
 
   private var pitchReporter: DispatchSourceTimer?
+  /// The last value sent to the host. Reading `parameter.value` here would call the
+  /// implementor provider and already return the kernel's current value, leaving an
+  /// out-of-process host's cached parameter unchanged.
+  private var reportedPitch: AUValue = -.infinity
+  private lazy var pitchQueue = DispatchQueue(label: "CadenceEffects.TunerPitch")
 
-  /// The Tuner's pitch is found while it renders; a host (in another process) only learns a
-  /// parameter has changed when the plug-in says so, so ten times a second it sets its
-  /// read-only Frequency parameter to what the kernel heard.
+  private func publishPitch() {
+    guard let parameter = parameterTree?.parameter(withAddress: CadenceEffectsParameterAddress.tunFrequency.rawValue)
+    else { return }
+    let heard = kernel.pointee.getParameter(parameter.address)
+    if abs(heard - reportedPitch) > 0.01 {
+      parameter.setValue(heard, originator: nil)
+      reportedPitch = heard
+    }
+  }
+
+  /// Out-of-process hosts need explicit parameter updates, outside the render thread.
   private func startReportingPitch() {
     pitchReporter?.cancel()
-    let timer = DispatchSource.makeTimerSource(queue: .main)
-    timer.schedule(deadline: .now(), repeating: 0.1)
-    timer.setEventHandler { [weak self] in
-      guard let self, let parameter = parameterTree?.parameter(withAddress: CadenceEffectsParameterAddress.tunFrequency.rawValue)
-      else { return }
-      let heard = kernel.pointee.getParameter(parameter.address)
-      if abs(heard - parameter.value) > 0.01 { parameter.setValue(heard, originator: nil) }
-    }
-    timer.resume()
+    pitchQueue.sync { reportedPitch = -.infinity }
+    let timer = DispatchSource.makeTimerSource(queue: pitchQueue)
+    timer.schedule(deadline: .now(), repeating: .milliseconds(100))
+    timer.setEventHandler { [weak self] in self?.publishPitch() }
     pitchReporter = timer
+    timer.resume()
   }
 
   // MARK: - Parameters

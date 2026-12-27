@@ -1217,12 +1217,38 @@ extension CadenceEffectsTests {
   @Test(arguments: [82.41, 220.0, 440.0, 987.77])
   func theTunerHearsTheNote(frequency: Double) async throws {
     let unit = try await load(.tuner)
-    let out = try render(unit, frequency: frequency, amplitude: 0.3, blocks: 8)
-    // The plug-in reports what it heard ten times a second.
+    // Read the meter while the engine is attached, as in the mixer. Stopping and
+    // detaching first deallocates the AU's render resources and can clear its meter.
+    let engine = AVAudioEngine()
+    let format = try #require(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2))
+    try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 4_096)
+    let step = 2 * Double.pi * frequency / rate
+    let generator = SignalSource { Float(0.3 * sin(step * Double($0))) }
+    let source = AVAudioSourceNode(format: format) { _, _, frameCount, data in
+      generator.render(frameCount: Int(frameCount), into: data)
+      return noErr
+    }
+    engine.attach(source)
+    engine.attach(unit)
+    try engine.connectNode(source, to: unit, format: format)
+    try engine.connectNode(unit, to: engine.mainMixerNode, format: format)
+    let pitch = try #require(unit.au.parameterTree?.parameter(withAddress: 2201))
+    try engine.start()
+    defer {
+      engine.stop()
+      engine.detach(unit)
+    }
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: engine.manualRenderingFormat, frameCapacity: 4_096))
+    var samples: [Float] = []
+    for _ in 0..<8 {
+      _ = try engine.renderOffline(4_096, to: buffer)
+      samples += UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength))
+    }
+    // Allow the AU's ten updates per second to reach the out-of-process host.
     try await Task.sleep(for: .milliseconds(400))
-    let heard = try #require(unit.au.parameterTree?.parameter(withAddress: 2201)).value
+    let heard = pitch.value
     #expect(abs(1_200 * log2(Double(heard) / frequency)) < 2, "Within 2 cents of \(frequency) Hz (heard \(heard))")
-    #expect(rms(out.left[(4 * 4_096)...]) > -20, "It passes the sound through")
+    #expect(rms(samples[(4 * 4_096)...]) > -20, "It passes the sound through")
 
     let muted = try await load(.tuner)
     try set(muted, [2202: 1])
