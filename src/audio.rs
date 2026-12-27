@@ -1,5 +1,9 @@
-use crate::session::{Instrument, Session};
+use crate::{
+    project::ProjectSamples,
+    session::{Instrument, Session},
+};
 use std::{
+    io::Read,
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -66,12 +70,12 @@ fn voice(kind: Instrument, t: f32, f: f32, n: f32, step: f32) -> f32 {
 fn add_sample(
     out: &mut [f32],
     start: usize,
-    path: &Path,
+    source: &mut dyn Read,
     sr: u32,
     l: f32,
     r: f32,
 ) -> Result<(), String> {
-    let mut rd = hound::WavReader::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut rd = hound::WavReader::new(source).map_err(|e| e.to_string())?;
     let sp = rd.spec();
     if !(1..=2).contains(&sp.channels) || !(8000..=192000).contains(&sp.sample_rate) {
         return Err("Unsupported WAV format".into());
@@ -117,7 +121,7 @@ fn add_sample(
     }
     Ok(())
 }
-pub fn render_tracks(s: &Session, sr: u32) -> Result<Vec<f32>, String> {
+pub fn render_tracks(s: &Session, sr: u32, samples: &ProjectSamples) -> Result<Vec<f32>, String> {
     s.validate()?;
     let bar = frames_per_bar(s.bpm, sr);
     let mut out = vec![0.0; bar * s.bars * 2];
@@ -132,14 +136,7 @@ pub fn render_tracks(s: &Session, sr: u32) -> Result<Vec<f32>, String> {
         for (b, clip) in t.clips.iter().enumerate() {
             let Some(p) = clip else { continue };
             if t.instrument == Instrument::Audio {
-                add_sample(
-                    &mut out,
-                    b * bar,
-                    t.sample_path.as_ref().ok_or("Missing audio")?,
-                    sr,
-                    l,
-                    r,
-                )?;
+                samples.read_wav(t, |source| add_sample(&mut out, b * bar, source, sr, l, r))?;
                 continue;
             }
             for (i, st) in p.steps.iter().enumerate() {
@@ -180,18 +177,23 @@ pub fn render_tracks(s: &Session, sr: u32) -> Result<Vec<f32>, String> {
 }
 #[cfg(test)]
 fn render(s: &Session, sr: u32) -> Result<Vec<f32>, String> {
-    let mut out = render_tracks(s, sr)?;
+    let mut out = render_tracks(s, sr, &ProjectSamples::default())?;
     for x in &mut out {
         *x = (*x * s.master).clamp(-1.0, 1.0);
     }
     Ok(out)
 }
 pub fn export(s: &Session, path: &Path) -> Result<(), String> {
-    export_mix(s, &[], path)
+    export_mix(s, &[], &ProjectSamples::default(), path)
 }
-pub fn export_mix(s: &Session, lanes: &[crate::media::Lane], path: &Path) -> Result<(), String> {
+pub fn export_mix(
+    s: &Session,
+    lanes: &[crate::media::Lane],
+    samples: &ProjectSamples,
+    path: &Path,
+) -> Result<(), String> {
     let mut playback = Playback::default();
-    playback.replace_session(render_tracks(s, SAMPLE_RATE)?, s);
+    playback.replace_session(render_tracks(s, SAMPLE_RATE, samples)?, s);
     for lane in lanes {
         let mut lane = lane.clone();
         lane.audio = lane.audio.resample(SAMPLE_RATE)?;
