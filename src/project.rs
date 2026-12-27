@@ -53,6 +53,20 @@ impl Attachment {
             self.stems.clone()
         }
     }
+
+    pub fn same_edit_state(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.source_mix == other.source_mix
+            && Arc::ptr_eq(&self.source.samples, &other.source.samples)
+            && self.stems.len() == other.stems.len()
+            && self.stems.iter().zip(&other.stems).all(|(a, b)| {
+                a.name == b.name
+                    && a.gain == b.gain
+                    && a.mute == b.mute
+                    && a.solo == b.solo
+                    && Arc::ptr_eq(&a.audio.samples, &b.audio.samples)
+            })
+    }
 }
 
 type ProjectArchive = ZipArchive<BufReader<File>>;
@@ -689,5 +703,31 @@ mod tests {
         wait_for_file_operation(&mut reader);
         assert!(reader.status.contains("Invalid Cadence project"));
         assert_eq!(reader.device.state.lock().unwrap().lanes.len(), 6);
+    }
+
+    #[test]
+    fn save_and_open_protect_edits_made_while_they_run() {
+        let scratch = TestFolder::new();
+        let path = scratch.0.join("song.cadence");
+        let mut studio = Studio::with_device(AudioDevice::simulated());
+        studio.attachment = Some(test_audio());
+        studio.save_project(path.clone());
+        studio.close_after_save = true;
+        studio.attachment.as_mut().unwrap().stems[1].gain = 0.625;
+        wait_for_file_operation(&mut studio);
+        assert!(!studio.close_after_save);
+        assert!(studio.status.contains("newer edits are still unsaved"));
+        assert_eq!(studio.attachment.as_ref().unwrap().stems[1].gain, 0.625);
+        let saved = load(&path, 8000).unwrap();
+        assert_eq!(saved.attachment.unwrap().stems[1].gain, 0.375);
+
+        studio.open_project(path);
+        studio.s.master = 0.5;
+        wait_for_file_operation(&mut studio);
+        assert!(studio
+            .status
+            .contains("Current project changed while opening"));
+        assert_eq!(studio.s.master, 0.5);
+        assert_eq!(studio.attachment.as_ref().unwrap().stems[1].gain, 0.625);
     }
 }

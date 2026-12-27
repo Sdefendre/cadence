@@ -126,13 +126,23 @@ enum ProjectJob {
     Opening(Receiver<Result<ProjectEvent, String>>),
 }
 
+struct ProjectSnapshot {
+    session: Session,
+    attachment: Option<Attachment>,
+    audio_id: u64,
+}
+
 enum ProjectEvent {
     Saved {
         requested: PathBuf,
         path: PathBuf,
-        stems: Option<usize>,
+        snapshot: ProjectSnapshot,
     },
-    Opened(PathBuf, Project),
+    Opened {
+        path: PathBuf,
+        project: Project,
+        before: ProjectSnapshot,
+    },
 }
 
 struct Studio {
@@ -619,7 +629,6 @@ impl Studio {
     }
     fn poll(&mut self, ctx: &egui::Context) {
         self.poll_media();
-        self.poll_project(ctx);
 
         if let Some(rx) = &self.ai_job {
             match rx.try_recv() {
@@ -1514,6 +1523,24 @@ impl Studio {
                 });
             });
     }
+    fn project_snapshot(&self) -> ProjectSnapshot {
+        ProjectSnapshot {
+            session: self.s.clone(),
+            attachment: self.attachment.clone(),
+            audio_id: self.audio_id,
+        }
+    }
+
+    fn matches_project_snapshot(&self, snapshot: &ProjectSnapshot) -> bool {
+        self.s == snapshot.session
+            && self.audio_id == snapshot.audio_id
+            && match (&self.attachment, &snapshot.attachment) {
+                (Some(current), Some(saved)) => current.same_edit_state(saved),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+
     fn save_project(&mut self, path: PathBuf) {
         if self.media_job.is_some() {
             self.project_job = Some(ProjectJob::WaitingToSave(path));
@@ -1524,21 +1551,23 @@ impl Studio {
     }
 
     fn start_project_save(&mut self, path: PathBuf) {
-        let session = self.s.clone();
-        let attachment = self.attachment.clone();
+        let snapshot = self.project_snapshot();
         let samples = self.project_samples.clone();
         let (tx, rx) = mpsc::channel();
         self.project_job = Some(ProjectJob::Saving(rx));
         self.status = "Saving project…".into();
         std::thread::spawn(move || {
-            let result =
-                project::save(&path, session, attachment.as_ref(), &samples).map(|saved| {
-                    ProjectEvent::Saved {
-                        requested: path,
-                        path: saved,
-                        stems: attachment.as_ref().map(|audio| audio.stems.len()),
-                    }
-                });
+            let result = project::save(
+                &path,
+                snapshot.session.clone(),
+                snapshot.attachment.as_ref(),
+                &samples,
+            )
+            .map(|saved| ProjectEvent::Saved {
+                requested: path,
+                path: saved,
+                snapshot,
+            });
             let _ = tx.send(result);
         });
     }
@@ -1548,13 +1577,17 @@ impl Studio {
             self.status = "Wait for the current project operation to finish.".into();
             return;
         }
+        let before = self.project_snapshot();
         let rate = self.device.rate;
         let (tx, rx) = mpsc::channel();
         self.project_job = Some(ProjectJob::Opening(rx));
         self.status = "Opening project…".into();
         std::thread::spawn(move || {
-            let result =
-                project::load(&path, rate).map(|project| ProjectEvent::Opened(path, project));
+            let result = project::load(&path, rate).map(|project| ProjectEvent::Opened {
+                path,
+                project,
+                before,
+            });
             let _ = tx.send(result);
         });
     }
@@ -1580,22 +1613,36 @@ impl Studio {
             Ok(ProjectEvent::Saved {
                 requested,
                 path,
-                stems,
+                snapshot,
             }) => {
                 if Path::new(&self.project_path) == requested {
                     self.project_path = path.to_string_lossy().into_owned();
                 }
-                let description = match stems {
+                let description = match snapshot.attachment.as_ref().map(|a| a.stems.len()) {
                     Some(0) => " · original audio saved".into(),
                     Some(count) => format!(" · {count} stems saved"),
                     None => String::new(),
                 };
+                let unchanged = self.matches_project_snapshot(&snapshot);
+                let close = std::mem::take(&mut self.close_after_save);
                 self.status = format!("Saved {}{description}", path.display());
-                if std::mem::take(&mut self.close_after_save) {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                if unchanged {
+                    if close {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                } else {
+                    self.status.push_str(" · newer edits are still unsaved");
                 }
             }
-            Ok(ProjectEvent::Opened(path, project)) => {
+            Ok(ProjectEvent::Opened {
+                path,
+                project,
+                before,
+            }) => {
+                if !self.matches_project_snapshot(&before) {
+                    self.status = "Current project changed while opening. Select Open project again to replace it.".into();
+                    return;
+                }
                 self.stop(true);
                 self.detach_media();
                 self.rendered = None;
@@ -1709,14 +1756,6 @@ impl Studio {
 }
 impl eframe::App for Studio {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if matches!(
-            self.project_job,
-            Some(ProjectJob::WaitingToSave(_) | ProjectJob::Saving(_))
-        ) && ctx.input(|input| input.viewport().close_requested())
-        {
-            self.close_after_save = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        }
         self.poll(ctx);
         if let Some(path) = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone())) {
             match path.extension().and_then(|suffix| suffix.to_str()) {
@@ -1897,6 +1936,15 @@ impl eframe::App for Studio {
                 });
             self.media_path_open &= open;
         }
+        if matches!(
+            self.project_job,
+            Some(ProjectJob::WaitingToSave(_) | ProjectJob::Saving(_))
+        ) && ctx.input(|input| input.viewport().close_requested())
+        {
+            self.close_after_save = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        self.poll_project(ctx);
     }
 }
 fn main() -> eframe::Result<()> {
