@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 pub const STEPS: usize = 16;
 pub const MAX_BARS: usize = 32;
@@ -134,6 +137,8 @@ pub struct Track {
     pub sample_path: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample_asset: Option<u64>,
+    #[serde(skip)]
+    pub sample_import: Option<u64>,
 }
 impl Track {
     pub fn new(id: u64, instrument: Instrument, bars: usize) -> Self {
@@ -149,6 +154,7 @@ impl Track {
             clips: vec![None; bars],
             sample_path: None,
             sample_asset: None,
+            sample_import: None,
         }
     }
 }
@@ -269,6 +275,7 @@ impl Session {
         Ok(())
     }
     pub fn import_wav(&mut self, path: PathBuf, bar: usize) -> Result<u64, String> {
+        static NEXT_IMPORT: AtomicU64 = AtomicU64::new(0);
         if bar >= self.bars {
             return Err("Invalid bar".into());
         }
@@ -287,6 +294,7 @@ impl Session {
         let t = self.track_mut(id)?;
         t.name = name;
         t.sample_path = Some(path);
+        t.sample_import = Some(NEXT_IMPORT.fetch_add(1, Ordering::Relaxed));
         t.clips[bar] = Some(Pattern::default());
         Ok(id)
     }

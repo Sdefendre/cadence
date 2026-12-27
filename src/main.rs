@@ -277,6 +277,15 @@ impl Studio {
                 }
             }
         }
+        let update_queued_open = events.iter().any(|event| {
+            matches!(
+                event,
+                media::MediaEvent::Decoded { .. } | media::MediaEvent::Separated(_)
+            )
+        }) && self
+            .queued_project_open
+            .as_ref()
+            .is_some_and(|(_, before)| self.matches_project_snapshot(before));
         for e in events {
             match e {
                 media::MediaEvent::Decoded { path, source } => {
@@ -322,6 +331,12 @@ impl Studio {
             self.media_status =
                 "Separation worker stopped before completion; original preview remains available."
                     .into();
+        }
+        if update_queued_open {
+            let snapshot = self.project_snapshot();
+            if let Some((_, before)) = &mut self.queued_project_open {
+                *before = snapshot;
+            }
         }
     }
     fn sync_media(&mut self) {

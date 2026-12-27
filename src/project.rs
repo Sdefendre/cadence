@@ -71,6 +71,7 @@ impl Attachment {
 
 type ProjectArchive = ZipArchive<BufReader<File>>;
 type SharedArchive = Arc<Mutex<ProjectArchive>>;
+type ImportKey = (PathBuf, Option<u64>);
 
 #[derive(Clone)]
 struct BundledWav {
@@ -80,13 +81,13 @@ struct BundledWav {
 
 pub struct SavedProject {
     pub path: PathBuf,
-    imported_wavs: HashMap<PathBuf, BundledWav>,
+    imported_wavs: HashMap<ImportKey, BundledWav>,
 }
 
 #[derive(Clone, Default)]
 pub struct ProjectSamples {
     archive: Option<SharedArchive>,
-    saved_wavs: HashMap<PathBuf, BundledWav>,
+    saved_wavs: HashMap<ImportKey, BundledWav>,
 }
 
 fn read_archived_wav<T>(
@@ -129,7 +130,7 @@ impl ProjectSamples {
                 read(&mut BufReader::new(file)).map_err(|e| format!("{}: {e}", path.display()))
             }
             Err(err) => {
-                if let Some(wav) = self.saved_wavs.get(path) {
+                if let Some(wav) = self.saved_wavs.get(&(path.clone(), track.sample_import)) {
                     return read_archived_wav(&wav.archive, wav.asset, read);
                 }
                 Err(format!("{}: {err}", path.display()))
@@ -299,7 +300,7 @@ fn write_archive(
     mut session: Session,
     attachment: Option<&Attachment>,
     samples: &ProjectSamples,
-) -> Result<HashMap<PathBuf, u64>, String> {
+) -> Result<HashMap<ImportKey, u64>, String> {
     let mut zip = ZipWriter::new(BufWriter::new(file));
     let mut assets = HashMap::new();
     for track in session
@@ -307,7 +308,11 @@ fn write_archive(
         .iter_mut()
         .filter(|t| t.instrument == Instrument::Audio)
     {
-        let source = (track.sample_path.clone(), track.sample_asset);
+        let imported = track
+            .sample_path
+            .clone()
+            .map(|path| (path, track.sample_import));
+        let source = (imported, track.sample_asset);
         let asset = if let Some(&id) = assets.get(&source) {
             id
         } else {
@@ -323,6 +328,7 @@ fn write_archive(
         };
         track.sample_path = None;
         track.sample_asset = Some(asset);
+        track.sample_import = None;
     }
 
     let attachment = if let Some(audio) = attachment {
@@ -732,6 +738,11 @@ mod tests {
         let scratch = TestFolder::new();
         let path = scratch.0.join("song.cadence");
         let mut writer = Studio::with_device(AudioDevice::simulated());
+        let session = writer.s.clone();
+        let other_path = scratch.0.join("other.cadence");
+        let mut other = Session::default();
+        other.title = "Queued during separation".into();
+        save(&other_path, other, None, &ProjectSamples::default()).unwrap();
         let audio = test_audio();
         let (tx, rx) = std::sync::mpsc::channel();
         writer.media_job = Some(rx);
@@ -747,15 +758,16 @@ mod tests {
             Some(ProjectJob::WaitingToSave(_))
         ));
         assert!(!path.exists());
+        writer.open_project(other_path);
         tx.send(MediaEvent::Separated(audio.stems)).unwrap();
         writer.poll_media();
         wait_for_file_operation(&mut writer);
-        assert!(writer.status.contains("6 stems saved"));
+        assert_eq!(writer.s.title, "Queued during separation");
 
         let mut reader = Studio::with_device(AudioDevice::simulated());
         reader.open_project(path.clone());
         wait_for_file_operation(&mut reader);
-        assert_eq!(reader.s, writer.s);
+        assert_eq!(reader.s, session);
         assert_eq!(reader.media_status, "6 saved stems restored");
         let playback = reader.device.state.lock().unwrap();
         assert_eq!(playback.lanes.len(), 6);
@@ -811,11 +823,21 @@ mod tests {
         studio.s.track_mut(track).unwrap().gain = 0.5;
         wait_for_file_operation(&mut studio);
         let expected = audio::render_tracks(&studio.s, 8000, &studio.project_samples).unwrap();
-        fs::remove_file(source).unwrap();
+        fs::remove_file(&source).unwrap();
         assert_eq!(
             audio::render_tracks(&studio.s, 8000, &studio.project_samples).unwrap(),
             expected
         );
+
+        let replacement = ClipAudio::new(vec![0.75; 512], 8000).unwrap();
+        media::write_wav(&replacement, &source).unwrap();
+        let reimported = studio.s.import_wav(source.clone(), 0).unwrap();
+        fs::remove_file(source).unwrap();
+        assert!(studio
+            .project_samples
+            .read_wav(studio.s.track(reimported).unwrap(), |_| Ok(()))
+            .is_err());
+        studio.s.tracks.retain(|t| t.id != reimported);
 
         let other_path = scratch.0.join("other.cadence");
         let mut other = Session::default();
