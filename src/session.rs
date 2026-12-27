@@ -297,7 +297,7 @@ impl Session {
         Ok(id)
     }
     pub fn snapshot(&self) -> serde_json::Value {
-        serde_json::json!({"title":self.title,"bpm":self.bpm,"bars":self.bars,"swing":self.swing,"key":self.key_name(),"master":self.master,"next_id":self.next_id,"tracks":self.tracks.iter().map(|t|serde_json::json!({"id":t.id,"name":t.name,"instrument":t.instrument,"gain":t.gain,"pan":t.pan,"mute":t.mute,"solo":t.solo,"octave":t.octave,"clips":t.clips.iter().map(|c|c.as_ref().map(|p|p.text(t.instrument.drum()))).collect::<Vec<_>>()})).collect::<Vec<_>>()})
+        serde_json::json!({"title":self.title,"bpm":self.bpm,"bars":self.bars,"swing":self.swing,"key":self.key_name(),"master":self.master,"next_id":self.next_id,"tracks":self.tracks.iter().map(|t|serde_json::json!({"id":t.id,"name":if t.instrument==Instrument::Audio {format!("Imported audio {}",t.id)} else {t.name.clone()},"instrument":t.instrument,"gain":t.gain,"pan":t.pan,"mute":t.mute,"solo":t.solo,"octave":t.octave,"clips":t.clips.iter().map(|c|c.as_ref().map(|p|p.text(t.instrument.drum()))).collect::<Vec<_>>()})).collect::<Vec<_>>()})
     }
 }
 
@@ -378,7 +378,12 @@ mod tests {
     fn snapshot_does_not_expose_sample_path() {
         let mut s = Session::default();
         let id = s.add(Instrument::Audio).unwrap();
-        s.track_mut(id).unwrap().sample_path = Some(PathBuf::from("/private/user/sample.wav"));
-        assert!(!s.snapshot().to_string().contains("/private/user"));
+        let track = s.track_mut(id).unwrap();
+        track.name = "private-basename-sentinel".into();
+        track.sample_path = Some(PathBuf::from("/private-path-sentinel/private-basename-sentinel.wav"));
+        let snapshot = s.snapshot().to_string();
+        assert!(!snapshot.contains("private-path-sentinel"));
+        assert!(!snapshot.contains("private-basename-sentinel"));
+        assert!(snapshot.contains(&format!("Imported audio {id}")));
     }
 }

@@ -18,7 +18,7 @@ A standalone executable is under target/debug/cadence. The app uses native egui 
 - Add synth tracks, click a bar to create or select its own 16-step clip, right click clips or track headers to clear/duplicate/remove. Per-bar patterns are independently editable.
 - Edit notes, velocity and octave in the step editor or piano roll. Use gain, pan, mute, solo and master controls in the mixer. Tempo, length, key and swing affect synthesis.
 - Play, pause, stop, loop and seek by clicking the bar ruler. Playback renders the current session on a worker; edits during playback apply on the next Play. Space toggles transport if a text field isn't focused; Command-Z / Shift-Command-Z undo/redo.
-- Project Files: save/open JSON sessions, import user-provided mono or stereo WAV audio as an audio track at the selected bar, export 44.1 kHz stereo PCM WAV. Keep imported source files at their local paths; JSON sessions reference them rather than copying bytes. Imported samples are not sent to AI services. There is no reconstruction-from-song-title feature.
+- Project Files: save/open JSON sessions, import user-provided mono or stereo WAV audio as an audio track at the selected bar, export 44.1 kHz stereo PCM WAV. Keep imported source files at their local paths; JSON sessions reference them rather than copying bytes. Imported samples are not sent to AI services. Use Stem Lab to separate user-provided MP3/WAV. There is no reconstruction-from-song-title feature.
 - AI Producer: select a provider and model, type an instruction, review the validated tool-call proposal, then Apply. The AI can add/remove/rename tracks, edit/copy/clear individual clips and notes, edit mixer, tempo, key, swing, master and length, or control play/stop, loop and seek. All session edits are transactional and undoable. If the session changes while the AI is working, the stale proposal cannot overwrite it.
 
 ## Model support
@@ -31,7 +31,7 @@ A standalone executable is under target/debug/cadence. The app uses native egui 
 | OpenAI | `OPENAI_API_KEY`, official Responses API. Eligible ChatGPT Pro/Business users may activate linked API credits separately; a subscription is not an API key. |
 | Grok | `XAI_API_KEY`, official xAI Responses API. Direct SuperGrok/X subscription authentication is not wired; API billing applies. |
 
-Credentials stay segregated by provider in memory or provider-specific environment variables; never saved into sessions. Selecting a remote provider does not send any requests by itself. Refresh model list uses the provider metadata endpoint; Ask sends the prompt and symbolic session metadata only, not audio files or local source paths. No automatic paid fallback. Subscription authentication requires the provider's supported integration and is not represented as working if unavailable.
+Credentials stay segregated by provider in memory, provider-specific environment variables, or the app’s dedicated macOS Keychain items; never saved into sessions. Selecting a remote provider does not send any requests by itself. Refresh model list uses the provider metadata endpoint; Ask sends the prompt and symbolic session metadata only, not audio files or local source paths. No automatic paid fallback. Subscription authentication requires the provider's supported integration and is not represented as working if unavailable.
 
 ## Tests and limitations
 
@@ -46,3 +46,14 @@ The starter synth sketch is original procedural material. No copyrighted recordi
 
 - [Architecture and verification](docs/ARCHITECTURE.md)
 - [AI provider configuration and edit tools](docs/AI_TOOLS.md)
+
+### Stem Lab (0.3)
+
+Use the + beside the AI composer, or drag your own MP3/WAV onto Cadence. The native audio attachment previews immediately, then local HTDemucs estimates six synchronized stems. Use Instrumental to mute vocals, or individual M/S buttons, a live gain fader and the waveform seek display. Source audio remains on the device. [Design and separation details](docs/DESIGN_AND_STEMS.md).
+
+On macOS, API keys may be stored using the masked Settings field and Save to macOS Keychain. The app reads its own provider-specific Keychain entries. OpenRouter also offers eligible OpenAI and Grok models; those requests are billed by OpenRouter.
+
+To verify a configured provider with a small synthetic tool-call request (this uses provider inference and may incur charges):
+```sh
+cargo run --locked -- --verify-provider openrouter
+```
