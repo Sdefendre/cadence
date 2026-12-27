@@ -1,7 +1,28 @@
-/target
-*.wav
-*.cadence.json
+# Local development
 .DS_Store
-
-Cadence-Rust-Source.zip
+xcuserdata/
+*.xcuserstate
+DerivedData/
+.build/
+*.profraw
+*.xcresult/
 *.app/
+build/
+dist/
+
+# Local credentials, model weights, sessions and renders
+.env
+.env.*
+*.key
+*.p12
+*.mobileprovision
+*.th
+*.cadencestudio/
+*.cadence
+*.cadence.json
+*.mp3
+*.m4a
+*.wav
+*.aif
+*.aiff
+*.flac
