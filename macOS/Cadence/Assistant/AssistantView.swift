@@ -83,6 +83,7 @@ private struct AssistantConversation: View {
             AssistantBubble(message: message)
               .id(message.id)
           }
+          if !assistant.audioHits.isEmpty { ProducerAudioHits(model: model) }
           if assistant.isResponding {
             AssistantWorking(action: assistant.currentAction)
               .id("working")
@@ -199,6 +200,7 @@ private struct AssistantInput: View {
   let model: ProjectWindowModel
   @Bindable var assistant: AssistantModel
   @State private var settings = false
+  @State private var searching = false
   @FocusState private var composing: Bool
 
   private func send() {
@@ -228,6 +230,10 @@ private struct AssistantInput: View {
         HStack(spacing: 9) {
           Button("Import audio", systemImage: "paperclip") { model.activeImporter = .audio }
             .labelStyle(.iconOnly).help("Import audio into the project")
+          Button("Find audio", systemImage: "magnifyingglass") { searching.toggle() }
+            .labelStyle(.iconOnly).help("Search Music or find CC0 audio online")
+            .disabled(assistant.isResponding || assistant.pending != nil)
+            .popover(isPresented: $searching) { ProducerAudioSearch(model: model, showing: $searching) }
           Button { settings.toggle() } label: {
             HStack(spacing: 4) {
               Text(assistant.provider.rawValue).lineLimit(1)

@@ -8,7 +8,7 @@ import Foundation
 /// Every tool an agent can use in Cadence, and the guide agents get when they connect.
 public enum AgentToolbox {
   public static let tools: [AgentTool] =
-    readingTools + songTools + trackTools + editingTools + noteTools + sessionPlayerTools + mixingTools + listeningTools + libraryTools + studioTools
+    readingTools + songTools + trackTools + editingTools + noteTools + sessionPlayerTools + mixingTools + listeningTools + libraryTools + studioTools + audioSourceTools
 
   public static func tool(named name: String) -> AgentTool? {
     tools.first { $0.name == name }

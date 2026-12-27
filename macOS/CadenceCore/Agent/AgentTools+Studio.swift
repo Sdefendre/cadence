@@ -3,6 +3,10 @@ import Foundation
 /// Actions that require a live workstation rather than a headless project editor.
 @MainActor
 public protocol StudioSession: AgentSession {
+  func searchLocalMusic(_ query: String) async throws -> AgentValue
+  func importLocalMusic(_ id: String) async throws -> AgentValue
+  func searchPublicAudio(_ query: String) async throws -> AgentValue
+  func importPublicAudio(_ id: String) async throws -> AgentValue
   var workspaceState: AgentValue { get }
   func setPanel(_ panel: StudioPanel, visible: Bool)
   func selectTracks(_ tracks: [Track.ID], regions: [Region.ID])
@@ -29,6 +33,29 @@ public enum StudioAction: String, CaseIterable, Sendable {
 }
 
 extension AgentToolbox {
+  static let audioSourceTools: [AgentTool] = [
+    AgentTool(name: "search_local_music", title: "Find in Music",
+              description: "Finds locally available, unprotected recordings in Music by title or artist. Show results before importing.",
+              properties: ["query": Schema.string("Title or artist.")], required: ["query"], isReadOnly: true) { args, session in
+      try await studio(session).searchLocalMusic(args.string("query"))
+    },
+    AgentTool(name: "search_public_audio", title: "Search CC0 Audio",
+              description: "Searches the web for CC0 or public-domain MP3s. Use only for explicit online searches. Show results before downloading.",
+              properties: ["query": Schema.string("Public search terms. No private data.")], required: ["query"], isReadOnly: true) { args, session in
+      try await studio(session).searchPublicAudio(args.string("query"))
+    },
+    AgentTool(name: "import_local_music", title: "Import from Music",
+              description: "Adds a local Music result to a new audio track. Use the exact id from search_local_music chosen by the person.",
+              properties: ["id": Schema.string("Selected local result id.")], required: ["id"]) { args, session in
+      try await studio(session).importLocalMusic(args.string("id"))
+    },
+    AgentTool(name: "import_public_audio", title: "Download and Import",
+              description: "Downloads an explicitly chosen CC0 or public-domain recording to a new track. Use the selected id from search_public_audio.",
+              properties: ["id": Schema.string("Selected public result id.")], required: ["id"]) { args, session in
+      try await studio(session).importPublicAudio(args.string("id"))
+    }
+  ]
+
   static let studioTools: [AgentTool] = [
     workspace, setPanel, selectItems, seek, studioAction, splitStems, audioEnvelope
   ]

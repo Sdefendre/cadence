@@ -994,6 +994,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "Cadence";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Cadence • Based on software by John Forde • GPLv3";
+				INFOPLIST_KEY_NSAppleMusicUsageDescription = "Find music you choose to import into a Cadence project.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Cadence records audio from your microphone or audio interface onto record-enabled audio tracks.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -1036,6 +1037,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "Cadence";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Cadence • Based on software by John Forde • GPLv3";
+				INFOPLIST_KEY_NSAppleMusicUsageDescription = "Find music you choose to import into a Cadence project.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Cadence records audio from your microphone or audio interface onto record-enabled audio tracks.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",

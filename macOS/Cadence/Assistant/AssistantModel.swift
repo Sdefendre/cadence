@@ -83,6 +83,15 @@ final class AssistantModel {
     let commands: [ProducerCommand]
   }
   var pending: Proposal?
+  private(set) var audioHits: [ProducerAudioHit] = []
+
+  func importHit(_ hit: ProducerAudioHit, in window: ProjectWindowModel) {
+    guard !isResponding, pending == nil, audioHits.contains(hit) else { return }
+    messages.append(Message(role: .person, text: "Import “\(hit.title)”"))
+    run(in: window) { producer, window in
+      try await producer.execute(hit.command, in: window)
+    }
+  }
   @ObservationIgnored private var expected: Snapshot?
 
   func send(in window: ProjectWindowModel) {
@@ -163,12 +172,26 @@ final class AssistantModel {
   private func execute(_ command: ProducerCommand, in window: ProjectWindowModel) async throws -> String {
     try Task.checkCancellation()
     guard expected == Snapshot(window) else { throw Self.stale }
+    let searching = ["search_local_music", "search_public_audio"].contains(command.name)
+    if searching { audioHits = [] }
     currentAction = command.title
     defer { currentAction = nil }
     let value = try await AgentToolbox.call(command.name, arguments: command.arguments, in: window,
                                            pitchNaming: AppSettings.agentPitchNaming)
     expected = Snapshot(window)
     actions.append(command.title)
+    if searching {
+      let online = command.name == "search_public_audio"
+      audioHits = (value.arrayValue ?? []).compactMap { ProducerAudioHit($0, online: online) }
+      if audioHits.isEmpty {
+        return online ? "No CC0 recordings matched. Try a different search." : "No playable recordings matched. Check that the song is downloaded and unprotected, or use the paperclip to import a file."
+      }
+      return online ? "Choose a CC0 recording to download to a new track." : "Choose a song from Music to add to a new track."
+    }
+    if ["import_local_music", "import_public_audio"].contains(command.name) {
+      audioHits = []
+      return "Added “\(value["title"]?.stringValue ?? "Audio")”. The region is selected. Ask me to split into stems or press Play."
+    }
     if let reply = command.reply { return reply }
     if let undone = value["undid"]?.stringValue { return "Undid \(undone)." }
     if let redone = value["redid"]?.stringValue { return "Redid \(redone)." }
@@ -181,6 +204,7 @@ final class AssistantModel {
     guard !isResponding else { return }
     pending = nil
     messages = []
+    audioHits = []
     draft = ""
   }
 
@@ -263,6 +287,7 @@ final class AssistantModel {
       request. It already knows the song's tracks, sections and tempo. Prefer one tool that does \
       the whole job: add_drummer, add_session_player and add_loop make their own tracks.
       Use studio_action for recording, importing, exporting, Flex, zoom and editing tools. Use set_panel for the mixer or editors.
+      search_local_music finds songs in Music. search_public_audio is only for explicit CC0 web searches.
       Tools: \(tools.joined(separator: ", ")).
       """
   }()
@@ -288,6 +313,9 @@ final class AssistantModel {
   /// Runs one of the model's tool calls on the window, as an MCP agent's would run.
   private func call(_ name: String, arguments: [String: AgentValue], in window: ProjectWindowModel) async throws -> String {
     try Task.checkCancellation()
+    if name == "import_public_audio" || name == "import_local_music" {
+      return "Let the person select a result in the sidebar to import it."
+    }
     let key = name + AgentValue.object(arguments).jsonString
     if calls[key] != nil, isRequiringTools { throw Finished() }
     if let earlier = calls[key] { return "You already did that, and it returned: \(earlier) Now answer the person." }

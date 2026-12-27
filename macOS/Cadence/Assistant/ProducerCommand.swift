@@ -22,6 +22,45 @@ struct ProducerCommand: Equatable {
       return ProducerCommand(name: tool.name, arguments: args)
     }
     let text = request.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".! "))
+    let clean = request.trimmingCharacters(in: .whitespacesAndNewlines)
+    let searches: [(String, [String])] = [
+      ("search_local_music", ["search music for ", "search apple music for ", "search my apple music library for ",
+        "search my music library for ", "find in music ", "find songs in my apple music library by "]),
+      ("search_public_audio", ["search cc0 for ", "search online for ", "find cc0 audio for ",
+        "find free mp3s for ", "search for mp3s online for "])
+    ]
+    for (tool, prefixes) in searches {
+      if let prefix = prefixes.first(where: { clean.lowercased().hasPrefix($0) }) {
+        let query = clean.dropFirst(prefix.count).trimmingCharacters(in: .whitespacesAndNewlines)
+        return ProducerCommand(name: tool, arguments: ["query": .string(query)])
+      }
+    }
+    if !window.assistant.audioHits.isEmpty {
+      let words = text.split(separator: " ").map(String.init)
+      if let verb = words.first, ["load", "import", "download", "add"].contains(verb), words.count <= 5 {
+        let ordinals = ["first", "second", "third", "fourth", "fifth"]
+        let number = words.compactMap { Int($0) ?? ordinals.firstIndex(of: $0).map { $0 + 1 } }.first
+        if let number, number > 0, number <= window.assistant.audioHits.count {
+          return window.assistant.audioHits[number - 1].command
+        }
+      }
+    }
+    let tracks: [(String, String)] = [("audio track", "audio"), ("instrument track", "instrument"),
+                                      ("midi track", "instrument"), ("aux track", "aux"), ("track", "audio")]
+    for (type, kind) in tracks {
+      for prefix in ["add ", "new ", "create ", "add a ", "add an ", "add a new ", "create a ", "create an ", "create a new "] {
+        let phrase = prefix + type
+        if text == phrase {
+          return ProducerCommand(name: "create_track", arguments: ["kind": .string(kind)], reply: "Added a new \(kind) track.")
+        }
+        for connector in [" called ", " named "] where text.hasPrefix(phrase + connector) {
+          let name = String(clean.dropFirst((phrase + connector).count)).trimmingCharacters(in: CharacterSet(charactersIn: "“”\" ."))
+          if !name.isEmpty {
+            return ProducerCommand(name: "create_track", arguments: ["kind": .string(kind), "name": .string(name)], reply: "Added “\(name)”.")
+          }
+        }
+      }
+    }
     switch text {
     case "play", "start playback": return ProducerCommand(name: "play", reply: "Playing from the playhead.")
     case "stop", "pause", "stop playback": return ProducerCommand(name: "stop", reply: "Playback stopped.")
@@ -30,9 +69,9 @@ struct ProducerCommand: Equatable {
     case "save", "save project": return ProducerCommand(name: "save", reply: "Project saved.")
     case "go to start", "go to beginning", "rewind": return studio(.beginning, "Moved to the start.")
     case "import audio", "attach audio": return studio(.importAudio, "Choose a recording to import.")
-    case "split into stems", "split stems", "split the selected clip into stems":
+    case "split into stems", "split stems", "split the track", "split this track", "split the track into stems", "split the selected clip into stems":
       return ProducerCommand(name: "split_stems", reply: "Separated drums, bass, vocals and other instruments. The original clip is muted.")
-    case "split into stems and mute vocals", "split and mute vocals", "split into stems and mute the vocals":
+    case "split into stems and mute vocals", "split the track and mute vocals", "split the track and mute the vocals", "split and mute vocals", "split into stems and mute the vocals":
       return ProducerCommand(name: "split_stems", arguments: ["muteVocals": true],
                              reply: "Separated four stems and muted the vocals and original clip.")
     case "split at playhead", "cut at playhead": return studio(.splitAtPlayhead, "Split at the playhead.")
@@ -50,7 +89,7 @@ struct ProducerCommand: Equatable {
       }
     }
     let words = text.split(separator: " ").map(String.init)
-    if words.last == "bpm", words.count >= 2, let tempo = Double(words[words.count - 2]),
+    if words.last == "bpm", words.count >= 2, let tempo = Double(words[words.count - 2]), tempo.isFinite,
        ["", "tempo", "set tempo to", "set the tempo to"].contains(words.dropLast(2).joined(separator: " ")) {
       return ProducerCommand(name: "set_tempo", arguments: ["bpm": .double(tempo)], reply: "Set the tempo to \(tempo.formatted()) BPM.")
     }

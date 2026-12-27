@@ -218,6 +218,7 @@ final class ProjectWindowModel {
   }
   /// The on-device assistant's conversation, kept while its panel is hidden.
   let assistant = AssistantModel()
+  let localMusic = LocalMusicLibrary()
   /// The Assistant down the right of the window (⌃⌘A).
   var isAssistantVisible = true
   /// Automation curves drawn over the track lanes (A).

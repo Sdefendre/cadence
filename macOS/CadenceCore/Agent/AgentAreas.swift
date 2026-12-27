@@ -11,7 +11,7 @@ import Foundation
 /// definitions, not all of them. So a first, small request chooses the tools a request needs
 /// from a list of them, area by area, and the request is answered with those only.
 public enum AgentArea: String, CaseIterable, Sendable {
-  case song, tracks, regions, notes, players, mixing, listening, library, studio
+  case song, tracks, regions, notes, players, mixing, listening, library, studio, audioSources
 
   /// What the area covers, for the model that sorts requests.
   public var summary: String {
@@ -23,6 +23,7 @@ public enum AgentArea: String, CaseIterable, Sendable {
     case .players: "Drummer and session players: adding, editing, converting to notes"
     case .mixing: "effects, sends, automation, volume and pan"
     case .listening: "playing, stopping, analysing the mix, mastering, bouncing, saving, undo and redo"
+    case .audioSources: "search the local Music library or find public-domain audio online, then import a specific result"
     case .studio: "workspace, selection, tools, transport, recording, import, stems, clip gain and fades"
     case .library: "loops, samples and impulse responses from sound libraries"
     }
@@ -48,6 +49,8 @@ public enum AgentArea: String, CaseIterable, Sendable {
       ["list_effects", "add_effect", "get_effect", "set_effect", "remove_effect", "set_send", "add_automation", "clear_automation"]
     case .listening:
       ["play", "stop", "redo", "analyze_mix", "master_song", "set_master_volume", "bounce", "save"]
+    case .audioSources:
+      AgentToolbox.audioSourceTools.map(\.name)
     case .studio:
       AgentToolbox.studioTools.map(\.name)
     case .library:

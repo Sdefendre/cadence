@@ -97,4 +97,21 @@ struct CadenceProducerTests {
     let plan = try chat.parsePlan(["reply": "Change tempo", "commands": [["name": "set_tempo", "arguments": #"{"bpm":110}"#]]])
     #expect(plan.commands.first?.arguments["bpm"] == 110)
   }
+
+  @Test func producerUnderstandsLibraryRequestsAndCreatesNamedTracks() async throws {
+    let window = ProjectWindowModel(document: CadenceDocument(project: Project()))
+    defer { window.engine.shutDown() }
+    let local = try #require(try ProducerCommand.parse("Search my Apple Music library for Rain", in: window))
+    #expect(local.name == "search_local_music")
+    #expect(local.arguments["query"] == "Rain")
+    let publicAudio = try #require(try ProducerCommand.parse("Search online for beach ambience", in: window))
+    #expect(publicAudio.name == "search_public_audio")
+    #expect(publicAudio.arguments["query"] == "beach ambience")
+    try await send("Add a new audio track called Room Mic", to: window)
+    #expect(window.project.tracks.last?.name == "Room Mic")
+    #expect(window.project.tracks.last?.kind == .audio)
+    let split = try ProducerCommand.parse("Split the track and mute the vocals", in: window)
+    #expect(split?.name == "split_stems")
+    #expect(split?.arguments["muteVocals"] == true)
+  }
 }
