@@ -822,7 +822,7 @@ mod tests {
         other.title = "Queued project".into();
         save(&other_path, other, None, &ProjectSamples::default()).unwrap();
         studio.save_project(path.clone());
-        studio.open_project(other_path);
+        studio.open_project(other_path.clone());
         assert!(studio.queued_project_open.is_some());
         wait_for_file_operation(&mut studio);
         assert_eq!(studio.s.title, "Queued project");
@@ -831,5 +831,12 @@ mod tests {
             audio::render_tracks(&resaved.session, 8000, &resaved.samples).unwrap(),
             expected
         );
+
+        studio.save_project(other_path);
+        studio.open_project(path);
+        studio.s.title = "Edits made after the open was queued".into();
+        wait_for_file_operation(&mut studio);
+        assert_eq!(studio.s.title, "Edits made after the open was queued");
+        assert!(studio.status.contains("queued open cancelled"));
     }
 }

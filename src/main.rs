@@ -172,7 +172,7 @@ struct Studio {
     project_path: String,
     project_samples: ProjectSamples,
     project_job: Option<ProjectJob>,
-    queued_project_open: Option<PathBuf>,
+    queued_project_open: Option<(PathBuf, ProjectSnapshot)>,
     close_after_save: bool,
     export_path: String,
     import_path: String,
@@ -1576,7 +1576,7 @@ impl Studio {
     fn open_project(&mut self, path: PathBuf) {
         if self.project_job.is_some() {
             self.status = format!("Open queued · {}", path.display());
-            self.queued_project_open = Some(path);
+            self.queued_project_open = Some((path, self.project_snapshot()));
             self.close_after_save = false;
             return;
         }
@@ -1613,6 +1613,14 @@ impl Studio {
             },
             _ => None,
         };
+        let queued_open_changed = (result.is_some() || self.project_job.is_none())
+            && self
+                .queued_project_open
+                .as_ref()
+                .is_some_and(|(_, before)| !self.matches_project_snapshot(before));
+        if queued_open_changed {
+            self.queued_project_open = None;
+        }
         if let Some(result) = result {
             self.project_job = None;
             match result {
@@ -1678,8 +1686,12 @@ impl Studio {
                 }
             }
         }
+        if queued_open_changed {
+            self.status
+                .push_str(" · queued open cancelled because the current project changed");
+        }
         if self.project_job.is_none() {
-            if let Some(path) = self.queued_project_open.take() {
+            if let Some((path, _)) = self.queued_project_open.take() {
                 self.open_project(path);
             }
         }
