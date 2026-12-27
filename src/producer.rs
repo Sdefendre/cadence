@@ -148,7 +148,7 @@ impl Studio {
         let text = prompt.to_lowercase();
         let attached = self.attachment.is_some();
         if text.contains("can you hear") || text.contains("can you listen to") {
-            self.chat.push(("Cadence".into(),if attached {"I can control local playback and read Stem Lab status, but I can't hear audio. Try “play it” or “separation status”.".into()}else{GUIDE.into()}));
+            self.chat.push(("Cadence".into(),if attached {"I can control local playback and read separation status, but I can't hear audio. Try “play it” or “separation status”.".into()}else{GUIDE.into()}));
             return true;
         }
         let action = match text
@@ -202,7 +202,7 @@ impl Studio {
     pub fn run_control(&mut self, id: u64, cmd: Control) {
         let reply = self.control(id, cmd).unwrap_or_else(|e| e);
         self.status = reply.clone();
-        self.chat.push(("Stem Lab".into(), reply));
+        self.chat.push(("Attached audio".into(), reply));
     }
 
     fn control(&mut self, id: u64, cmd: Control) -> Result<String, String> {
@@ -240,8 +240,8 @@ impl Studio {
                     return Err(self.device.error.clone());
                 }
                 let mix = a.mix();
-                self.media_view = true;
                 self.play_media();
+                self.reveal_audio = true;
                 return Ok(format!("Playing {mix} mix."));
             }
             Pause {} => {
@@ -259,17 +259,11 @@ impl Studio {
                 {
                     return Err("Seek within the attachment duration.".into());
                 }
-                let mut p = self.device.state.lock().map_err(|_| "Player unavailable")?;
-                self.render_job = None;
-                self.rendered = None;
-                if p.lanes.is_empty() {
-                    p.playing = false;
-                    p.samples.clear();
-                    p.lanes = a.lanes();
-                }
-                p.cursor = (seconds * a.source.rate as f64) as usize;
-                self.media_view = true;
-                return Ok(format!("{} mix at {seconds:.2} s.", a.mix()));
+                let cursor = (seconds * a.source.rate as f64) as usize;
+                let mix = a.mix();
+                self.seek_media(cursor);
+                self.reveal_audio = true;
+                return Ok(format!("{mix} mix at {seconds:.2} s."));
             }
             Original {} => a.source_mix = true,
             _ if a.stems.is_empty() => {
@@ -322,7 +316,6 @@ impl Studio {
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-        self.media_view = true;
         self.sync_media();
         Ok(result.trim_end_matches(" · ").into())
     }
@@ -331,7 +324,8 @@ impl Studio {
         self.pending = None;
         if matches!(plan.actions.as_slice(),[Action::Audio{id,..}] if *id!=self.audio_id) {
             self.status = "Attachment changed. Ask again.".into();
-            self.chat.push(("Stem Lab".into(), self.status.clone()));
+            self.chat
+                .push(("Attached audio".into(), self.status.clone()));
             return;
         }
         self.chat.push(("Cadence".into(), plan.reply.clone()));

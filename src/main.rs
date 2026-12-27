@@ -71,17 +71,8 @@ fn stem_color(name: &str) -> Color32 {
         _ => Color32::from_rgb(169, 177, 190),
     }
 }
-fn draw_waveform(
-    ui: &mut egui::Ui,
-    a: &media::ClipAudio,
-    cursor: usize,
-    color: Color32,
-    height: f32,
-) {
-    let (r, _) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width().max(20.), height),
-        Sense::hover(),
-    );
+fn draw_waveform(ui: &mut egui::Ui, a: &media::ClipAudio, color: Color32, size: Vec2) -> Rect {
+    let (r, _) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect_filled(r, 6., BG);
     let mid = r.center().y;
     let n = a.peaks.len();
@@ -94,10 +85,12 @@ fn draw_waveform(
             Stroke::new(w.max(1.), color),
         );
     }
-    let x = r.left() + r.width() * (cursor.min(a.frames()) as f32 / a.frames() as f32);
+    r
+}
+fn draw_playhead(ui: &egui::Ui, x: f32, top: f32, bottom: f32) {
     ui.painter().line_segment(
-        [Pos2::new(x, r.top()), Pos2::new(x, r.bottom())],
-        Stroke::new(1.5_f32, ACCENT),
+        [Pos2::new(x, top), Pos2::new(x, bottom)],
+        Stroke::new(1.5_f32, Color32::WHITE),
     );
 }
 struct Attachment {
@@ -147,7 +140,8 @@ struct Studio {
     attachment: Option<Attachment>,
     media_job: Option<Receiver<media::MediaEvent>>,
     media_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    media_view: bool,
+    media_transport: bool,
+    reveal_audio: bool,
     media_status: String,
     media_progress: Option<f32>,
     media_path_open: bool,
@@ -159,7 +153,7 @@ impl Studio {
         Self::with_device(AudioDevice::open())
     }
     fn with_device(device: AudioDevice) -> Self {
-        Self{s:Session::default(),history:History::default(),selected:1,bar:0,note:0,new_instrument:Instrument::Bass,provider:ProviderSettings::new(Provider::Qwen),provider_cache:Default::default(),discovered:vec![],models_job:None,chat:vec![("Cadence".into(),"Use + to attach an MP3 or WAV for local playback and stem separation. Ask me to write an original beat, add a bass phrase, or change the arrangement. I’ll propose editable changes.".into())],draft:String::new(),pending:None,ai_job:None,device,audio_id:0,render_job:None,rendered:None,looping:true,requested_bar:None,status:"Ready · 16-step clips · 4/4".into(),settings:false,mixer:false,piano:false,files:false,project_path:"night-sketch.cadence.json".into(),export_path:"night-sketch.wav".into(),import_path:String::new(),attachment:None,media_job:None,media_cancel:None,media_view:false,media_status:"Attach MP3 or WAV".into(),media_progress:None,media_path_open:false,media_path:String::new()}
+        Self{s:Session::default(),history:History::default(),selected:1,bar:0,note:0,new_instrument:Instrument::Bass,provider:ProviderSettings::new(Provider::Qwen),provider_cache:Default::default(),discovered:vec![],models_job:None,chat:vec![("Cadence".into(),"Use + to attach an MP3 or WAV for local playback and stem separation. Ask me to write an original beat, add a bass phrase, or change the arrangement. I’ll propose editable changes.".into())],draft:String::new(),pending:None,ai_job:None,device,audio_id:0,render_job:None,rendered:None,looping:true,requested_bar:None,status:"Ready · 16-step clips · 4/4".into(),settings:false,mixer:false,piano:false,files:false,project_path:"night-sketch.cadence.json".into(),export_path:"night-sketch.wav".into(),import_path:String::new(),attachment:None,media_job:None,media_cancel:None,media_transport:false,reveal_audio:false,media_status:String::new(),media_progress:None,media_path_open:false,media_path:String::new()}
     }
     fn choose_media(&mut self) {
         #[cfg(target_os = "macos")]
@@ -204,7 +198,8 @@ impl Studio {
             self.pending = None;
         }
         self.attachment = None;
-        self.media_view = true;
+        self.media_transport = true;
+        self.reveal_audio = true;
         self.media_progress = None;
         if let Ok(mut p) = self.device.state.lock() {
             p.samples.clear();
@@ -269,7 +264,7 @@ impl Studio {
                     self.media_cancel = None;
                     self.media_progress = None;
                     self.media_status = e.clone();
-                    self.chat.push(("Stem Lab".into(), e));
+                    self.chat.push(("Attached audio".into(), e));
                 }
             }
         }
@@ -301,8 +296,10 @@ impl Studio {
             self.media_status = "Attach audio first".into();
             return;
         };
+        self.media_transport = true;
         self.render_job = None;
         self.rendered = None;
+        self.requested_bar = None;
         if let Ok(mut p) = self.device.state.lock() {
             if p.lanes.is_empty() {
                 p.cursor = 0;
@@ -316,262 +313,216 @@ impl Studio {
             p.looping = self.looping;
         }
     }
-    fn media_panel(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Stem Lab").size(24.).strong());
-            ui.label(RichText::new("LOCAL AUDIO").size(11.).color(ACCENT));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if button(ui, "+ Attach audio", false).clicked() {
-                    self.choose_media();
-                }
-            });
-        });
-        label(ui,"Audio stays on this device. Producer can share mix and playback status with your selected model.");
-        if self.media_job.is_some() {
-            egui::Frame::new()
-                .fill(PANEL)
-                .corner_radius(8.)
-                .inner_margin(12)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(self.media_status.clone());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Cancel").clicked() {
-                                if let Some(c) = &self.media_cancel {
-                                    c.store(true, std::sync::atomic::Ordering::Relaxed);
-                                }
-                                self.media_status =
-                                    "Cancelling after current inference chunk…".into();
-                            }
-                        });
-                    });
-                    if let Some(p) = self.media_progress {
-                        ui.add(egui::ProgressBar::new(p).show_percentage());
-                    }
-                });
-        } else {
-            label(ui, &self.media_status)
+    fn select_transport(&mut self, media: bool) {
+        if media != self.media_transport {
+            self.stop(true);
+            self.media_transport = media;
         }
-        let Some(a) = &mut self.attachment else {
-            egui::Frame::new()
-                .fill(PANEL)
-                .stroke(Stroke::new(1.0_f32, BORDER))
-                .corner_radius(14.)
-                .inner_margin(32)
-                .show(ui, |ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(50.);
-                        ui.label(RichText::new("♫").size(46.).color(ACCENT));
-                        ui.label(RichText::new("Drop an MP3 or WAV here").size(21.).strong());
-                        label(ui, "or choose a file with the attachment button");
-                        ui.add_space(50.);
-                    });
-                });
+    }
+
+    fn seek_media(&mut self, cursor: usize) {
+        let Some(a) = &self.attachment else {
             return;
         };
-        let mut play = false;
-        let mut pause = false;
+        self.media_transport = true;
+        self.render_job = None;
+        self.rendered = None;
+        self.requested_bar = None;
+        if let Ok(mut p) = self.device.state.lock() {
+            if p.lanes.is_empty() {
+                p.playing = false;
+                p.samples.clear();
+                p.lanes = a.lanes();
+            }
+            p.cursor = cursor.min(a.source.frames());
+        }
+    }
+
+    fn media_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            title(ui, "ATTACHED AUDIO");
+            if self.media_job.is_some() {
+                ui.spinner();
+            }
+            label(ui, &self.media_status);
+            if self.media_job.is_some() && ui.small_button("Cancel").clicked() {
+                if let Some(cancel) = &self.media_cancel {
+                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                self.media_status = "Cancelling after current inference chunk…".into();
+            }
+        });
+        if self.media_job.is_some() {
+            if let Some(progress) = self.media_progress {
+                ui.add(egui::ProgressBar::new(progress).show_percentage());
+            }
+        }
+        let Some(a) = &mut self.attachment else {
+            return;
+        };
         let mut sync = false;
         let mut export = None;
-        let (playing, mut cursor) = self
+        let mut seek = false;
+        let mut cursor = self
             .device
             .state
             .lock()
-            .map(|p| {
-                (
-                    p.playing && !p.lanes.is_empty(),
-                    if p.lanes.is_empty() { 0 } else { p.cursor },
-                )
-            })
-            .unwrap_or((false, 0));
+            .map(|p| if p.lanes.is_empty() { 0 } else { p.cursor })
+            .unwrap_or(0)
+            .min(a.source.frames());
         egui::Frame::new()
             .fill(PANEL)
             .stroke(Stroke::new(1.0_f32, BORDER))
-            .corner_radius(10.)
-            .inner_margin(14)
+            .corner_radius(8.)
+            .inner_margin(10)
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(&a.name).size(18.).strong());
-                        label(
-                            ui,
-                            format!(
-                                "{:.1} seconds · stereo · {:.1} kHz",
-                                a.source.seconds(),
-                                a.source.rate as f32 / 1000.
-                            ),
-                        );
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if button(ui, if playing { "Pause" } else { "Play" }, playing).clicked() {
-                            if playing {
-                                pause = true
-                            } else {
-                                play = true
-                            }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(&a.name).strong());
+                    label(
+                        ui,
+                        format!(
+                            "{:.1} s · stereo · {:.1} kHz",
+                            a.source.seconds(),
+                            a.source.rate as f32 / 1000.
+                        ),
+                    );
+                    ui.separator();
+                    if !a.stems.is_empty() {
+                        if button(ui, "Original", a.source_mix).clicked() {
+                            a.source_mix = true;
+                            sync = true;
                         }
-                        if !a.stems.is_empty() {
-                            if button(ui, "Original", a.source_mix).clicked() {
-                                a.source_mix = true;
-                                sync = true;
-                            }
-                            if button(ui, "Separated", !a.source_mix).clicked() {
-                                a.source_mix = false;
-                                sync = true;
-                            }
+                        if button(ui, "Separated", !a.source_mix).clicked() {
+                            a.source_mix = false;
+                            sync = true;
                         }
-                    });
+                        if button(ui, "Instrumental", false).clicked() {
+                            a.source_mix = false;
+                            for lane in &mut a.stems {
+                                lane.mute = lane.name == "vocals";
+                                lane.solo = false;
+                            }
+                            sync = true;
+                        }
+                        if button(ui, "All stems", false).clicked() {
+                            a.source_mix = false;
+                            for lane in &mut a.stems {
+                                lane.mute = false;
+                                lane.solo = false;
+                            }
+                            sync = true;
+                        }
+                    }
                 });
-                draw_waveform(ui, &a.source, cursor, Color32::from_rgb(116, 207, 178), 74.);
-                let r =
-                    ui.add(egui::Slider::new(&mut cursor, 0..=a.source.frames()).show_value(false));
-                if r.changed() {
-                    self.rendered = None;
-                    self.render_job = None;
-                    if let Ok(mut p) = self.device.state.lock() {
-                        if p.lanes.is_empty() {
-                            p.playing = false;
-                            p.samples.clear();
-                            p.lanes = a.lanes();
-                        }
-                        p.cursor = cursor.min(a.source.frames());
-                    }
-                }
-                label(
-                    ui,
-                    format!(
-                        "{:02}:{:02} / {:02}:{:02}",
-                        cursor / a.source.rate as usize / 60,
-                        cursor / a.source.rate as usize % 60,
-                        a.source.seconds() as usize / 60,
-                        a.source.seconds() as usize % 60
-                    ),
-                );
-            });
-        ui.add_space(8.);
-        if a.stems.is_empty() {
-            label(
-                ui,
-                "Original mix is playable. Separate stems appear here when the model finishes.",
-            );
-        } else {
-            ui.horizontal(|ui| {
-                title(ui, "Stems");
-                label(ui, "6 neural estimates · synchronized in time");
-                if button(ui, "Instrumental", false).clicked() {
-                    a.source_mix = false;
-                    for lane in &mut a.stems {
-                        lane.mute = lane.name == "vocals";
-                        lane.solo = false;
-                    }
-                    sync = true;
-                }
-                if button(ui, "All stems", false).clicked() {
-                    a.source_mix = false;
-                    for lane in &mut a.stems {
-                        lane.mute = false;
-                        lane.solo = false;
-                    }
-                    sync = true;
-                }
-            });
-            egui::ScrollArea::vertical()
-                .id_salt("stem-lanes")
-                .max_height(460.)
-                .show(ui, |ui| {
-                    for (i, lane) in a.stems.iter_mut().enumerate() {
-                        let color = stem_color(&lane.name);
-                        let mut click_export = false;
-                        egui::Frame::new()
-                            .fill(PANEL)
-                            .stroke(Stroke::new(1.0_f32, BORDER))
-                            .inner_margin(8)
-                            .corner_radius(7.)
-                            .show(ui, |ui| {
+                let label_width = 112.;
+                let controls_width = 124.;
+                let spacing = ui.spacing().item_spacing.x;
+                let wave_width =
+                    (ui.available_width() - label_width - controls_width - 2. * spacing).max(20.);
+                let wave_size = Vec2::new(wave_width, 46.);
+                let source_wave = ui
+                    .horizontal(|ui| {
+                        ui.allocate_ui(Vec2::new(label_width, wave_size.y), |ui| {
+                            ui.set_width(label_width);
+                            ui.label(RichText::new("Original mix").color(ACCENT).strong());
+                        });
+                        let waveform = draw_waveform(ui, &a.source, ACCENT, wave_size);
+                        ui.vertical(|ui| {
+                            let seconds = cursor / a.source.rate as usize;
+                            let total = a.source.frames() / a.source.rate as usize;
+                            label(
+                                ui,
+                                format!(
+                                    "{:02}:{:02} / {:02}:{:02}",
+                                    seconds / 60,
+                                    seconds % 60,
+                                    total / 60,
+                                    total % 60,
+                                ),
+                            );
+                            ui.spacing_mut().slider_width = controls_width - 12.;
+                            seek = ui
+                                .add(
+                                    egui::Slider::new(&mut cursor, 0..=a.source.frames())
+                                        .show_value(false),
+                                )
+                                .on_hover_text("Seek through the attached audio")
+                                .changed();
+                        });
+                        waveform
+                    })
+                    .inner;
+                let mut bottom = source_wave.bottom();
+                for (i, lane) in a.stems.iter_mut().enumerate() {
+                    let color = stem_color(&lane.name);
+                    let waveform = ui
+                        .horizontal(|ui| {
+                            ui.allocate_ui(Vec2::new(label_width, wave_size.y), |ui| {
+                                ui.set_width(label_width);
+                                ui.label(RichText::new(&lane.name).color(color).strong());
                                 ui.horizontal(|ui| {
-                                    ui.allocate_ui(Vec2::new(132., 54.), |ui| {
-                                        ui.label(
-                                            RichText::new(lane.name.to_uppercase())
-                                                .color(color)
-                                                .strong(),
-                                        );
-                                        ui.horizontal(|ui| {
-                                            if button(ui, "M", lane.mute)
-                                                .on_hover_text("Mute this stem")
-                                                .clicked()
-                                            {
-                                                a.source_mix = false;
-                                                lane.mute = !lane.mute;
-                                                if lane.mute {
-                                                    lane.solo = false;
-                                                }
-                                                sync = true;
-                                            }
-                                            if button(ui, "S", lane.solo)
-                                                .on_hover_text("Solo this stem")
-                                                .clicked()
-                                            {
-                                                a.source_mix = false;
-                                                lane.solo = !lane.solo;
-                                                if lane.solo {
-                                                    lane.mute = false;
-                                                }
-                                                sync = true;
-                                            }
-                                        });
-                                    });
-                                    let w = (ui.available_width() - 136.).max(60.);
-                                    ui.allocate_ui_with_layout(
-                                        Vec2::new(w, 48.),
-                                        egui::Layout::top_down(egui::Align::Min),
-                                        |ui| {
-                                            ui.set_width(w);
-                                            draw_waveform(
-                                                ui,
-                                                &lane.audio,
-                                                cursor,
-                                                color.gamma_multiply(if lane.mute {
-                                                    0.35
-                                                } else {
-                                                    1.0
-                                                }),
-                                                48.,
-                                            );
-                                        },
-                                    );
-                                    ui.vertical(|ui| {
-                                        if ui
-                                            .add_enabled(
-                                                !a.source_mix,
-                                                egui::Slider::new(&mut lane.gain, 0.0..=1.5)
-                                                    .text("Gain"),
-                                            )
-                                            .changed()
-                                        {
-                                            sync = true;
+                                    if button(ui, "M", lane.mute)
+                                        .on_hover_text("Mute stem")
+                                        .clicked()
+                                    {
+                                        a.source_mix = false;
+                                        lane.mute = !lane.mute;
+                                        if lane.mute {
+                                            lane.solo = false;
                                         }
-                                        if ui.small_button("Export WAV").clicked() {
-                                            click_export = true;
+                                        sync = true;
+                                    }
+                                    if button(ui, "S", lane.solo)
+                                        .on_hover_text("Solo stem")
+                                        .clicked()
+                                    {
+                                        a.source_mix = false;
+                                        lane.solo = !lane.solo;
+                                        if lane.solo {
+                                            lane.mute = false;
                                         }
-                                    });
+                                        sync = true;
+                                    }
                                 });
                             });
-                        if click_export {
-                            export = Some(i)
-                        }
-                    }
-                });
-            label(ui,"Separation is approximate; instruments not covered by dedicated stems remain in Other.");
+                            let waveform = draw_waveform(
+                                ui,
+                                &lane.audio,
+                                color.gamma_multiply(if lane.mute { 0.35 } else { 1. }),
+                                wave_size,
+                            );
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().slider_width = 62.;
+                                if ui
+                                    .add_enabled(
+                                        !a.source_mix,
+                                        egui::Slider::new(&mut lane.gain, 0.0..=1.5),
+                                    )
+                                    .on_hover_text("Stem gain")
+                                    .changed()
+                                {
+                                    sync = true;
+                                }
+                                if ui.small_button("Export WAV").clicked() {
+                                    export = Some(i);
+                                }
+                            });
+                            waveform
+                        })
+                        .inner;
+                    bottom = waveform.bottom();
+                }
+                if self.media_transport || seek {
+                    let fraction = cursor as f32 / a.source.frames() as f32;
+                    let x = source_wave.left() + fraction * source_wave.width();
+                    draw_playhead(ui, x, source_wave.top(), bottom);
+                }
+            });
+        if seek {
+            self.seek_media(cursor);
         }
         if sync {
-            self.sync_media()
-        }
-        if pause {
-            self.stop(false)
-        }
-        if play {
-            self.play_media()
+            self.sync_media();
         }
         if let Some(i) = export {
             #[cfg(target_os = "macos")]
@@ -611,6 +562,7 @@ impl Studio {
         }
     }
     fn seek_arrangement(&mut self, bar: usize) {
+        self.select_transport(false);
         self.bar = bar.min(self.s.bars - 1);
         self.requested_bar = Some(self.bar);
         if let Some(rendered) = self.rendered.as_ref().filter(|s| self.bar < s.bars) {
@@ -631,7 +583,7 @@ impl Studio {
         (cursor, frames_per_bar(bpm, self.device.rate).max(1))
     }
     fn start_play(&mut self) {
-        if self.media_view {
+        if self.media_transport {
             self.play_media();
             return;
         }
@@ -778,13 +730,12 @@ impl Studio {
             }
         }
         let playing = self.device.state.lock().map(|p| p.playing).unwrap_or(false);
-        if playing && !self.media_view {
+        if playing {
             ctx.request_repaint_after(Duration::from_millis(16));
         } else if self.media_job.is_some()
             || self.models_job.is_some()
             || self.ai_job.is_some()
             || self.render_job.is_some()
-            || playing
         {
             ctx.request_repaint_after(Duration::from_millis(32));
         }
@@ -826,6 +777,44 @@ impl Studio {
                     });
             });
         });
+        let before = self.s.clone();
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::DragValue::new(&mut self.s.bpm)
+                    .range(60.0..=200.)
+                    .speed(0.5)
+                    .suffix(" BPM"),
+            );
+            let mut bars = self.s.bars;
+            if ui
+                .add(
+                    egui::DragValue::new(&mut bars)
+                        .range(2..=session::MAX_BARS)
+                        .suffix(" bars"),
+                )
+                .changed()
+            {
+                self.s.resize(bars)
+            }
+            egui::ComboBox::from_id_salt("key")
+                .selected_text(self.s.key_name())
+                .show_ui(ui, |ui| {
+                    for (i, n) in [
+                        "C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B",
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        ui.selectable_value(&mut self.s.root, i as u8, n);
+                    }
+                    ui.separator();
+                    ui.selectable_value(&mut self.s.minor, true, "Minor");
+                    ui.selectable_value(&mut self.s.minor, false, "Major");
+                });
+            ui.add(egui::Slider::new(&mut self.s.master, 0.0..=1.).text("Master"));
+            ui.add(egui::Slider::new(&mut self.s.swing, 0.5..=0.72).text("Swing"));
+        });
+        self.changed(before);
         let head = 176.0;
         let cell = ((ui.available_width() - head - 18.) / self.s.bars as f32).clamp(42., 100.);
         let spacing = ui.spacing().item_spacing.x;
@@ -1064,26 +1053,17 @@ impl Studio {
                             });
                             self.changed(before);
                         }
-                        let (cursor, playing) = self
-                            .device
-                            .state
-                            .lock()
-                            .map(|p| (p.cursor, p.playing))
-                            .unwrap_or((0, false));
-                        let (cursor, bar_frames) = self.arrangement_clock(cursor, playing);
-                        let bars = cursor as f32 / bar_frames as f32;
-                        let x = ruler.inner + (bars * cell).min(cell * self.s.bars as f32 - 1.);
-                        ui.painter().line_segment(
-                            [
-                                Pos2::new(x, ruler.response.rect.top()),
-                                Pos2::new(x, ui.min_rect().bottom()),
-                            ],
-                            Stroke::new(1.5_f32, Color32::WHITE),
-                        );
-                        if let Some(id) = remove {
-                            let before = self.s.clone();
-                            self.s.tracks.retain(|t| t.id != id);
-                            self.changed(before);
+                        if !self.media_transport {
+                            let (cursor, playing) = self
+                                .device
+                                .state
+                                .lock()
+                                .map(|p| (p.cursor, p.playing))
+                                .unwrap_or((0, false));
+                            let (cursor, bar_frames) = self.arrangement_clock(cursor, playing);
+                            let bars = cursor as f32 / bar_frames as f32;
+                            let x = ruler.inner + (bars * cell).min(cell * self.s.bars as f32 - 1.);
+                            draw_playhead(ui, x, ruler.response.rect.top(), ui.min_rect().bottom());
                         }
                         if let Some(id) = duplicate {
                             if let Some(mut track) = self.s.track(id).cloned() {
@@ -1340,12 +1320,12 @@ impl Studio {
                             );
                         });
                     });
-                    if ui.button("Open stem lab").clicked() {
+                    if ui.button("Show audio").clicked() {
                         show = true;
                     }
                 });
             if show {
-                self.media_view = true;
+                self.reveal_audio = true;
             }
         }
         let space = (ui.available_height() - 220. - if self.pending.is_some() { 155. } else { 0. })
@@ -1624,13 +1604,8 @@ impl eframe::App for Studio {
                     label(ui, "STUDIO / 03");
                     ui.separator();
                     ui.label(RichText::new(&self.s.title).size(17.).strong());
-                    if button(ui, "Arrangement", !self.media_view).clicked() {
-                        self.media_view = false;
-                        self.stop(true);
-                    }
-                    if button(ui, "Stem Lab", self.media_view).clicked() {
-                        self.media_view = true;
-                        self.stop(true);
+                    if button(ui, "+ Attach audio", false).clicked() {
+                        self.choose_media();
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if button(ui, "Project files", false).clicked() {
@@ -1648,14 +1623,26 @@ impl eframe::App for Studio {
                     });
                 });
                 ui.separator();
-                let before = self.s.clone();
-                let (playing, cursor) = self
-                    .device
-                    .state
-                    .lock()
-                    .map(|p| (p.playing, p.cursor))
-                    .unwrap_or((false, 0));
+                let mut media = self.media_transport;
                 ui.horizontal(|ui| {
+                    if self.attachment.is_some() || self.media_transport {
+                        egui::ComboBox::from_id_salt("transport_source")
+                            .selected_text(if media { "Attached audio" } else { "Session" })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut media, false, "Session");
+                                ui.selectable_value(&mut media, true, "Attached audio");
+                            });
+                        if media != self.media_transport {
+                            self.select_transport(media);
+                            self.reveal_audio = media;
+                        }
+                    }
+                    let (playing, cursor) = self
+                        .device
+                        .state
+                        .lock()
+                        .map(|p| (p.playing, p.cursor))
+                        .unwrap_or((false, 0));
                     if button(ui, if playing { "❚❚ Pause" } else { "▶ Play" }, playing).clicked()
                     {
                         if playing {
@@ -1674,7 +1661,7 @@ impl eframe::App for Studio {
                         }
                     }
                     ui.separator();
-                    let (cursor, bar) = if self.media_view {
+                    let (cursor, bar) = if self.media_transport {
                         (cursor, 1)
                     } else {
                         self.arrangement_clock(cursor, playing)
@@ -1682,12 +1669,12 @@ impl eframe::App for Studio {
                     ui.label(
                         RichText::new(format!(
                             "{:02}.{:02}",
-                            if self.media_view {
+                            if self.media_transport {
                                 cursor / self.device.rate as usize / 60
                             } else {
                                 cursor / bar + 1
                             },
-                            if self.media_view {
+                            if self.media_transport {
                                 cursor / self.device.rate as usize % 60
                             } else {
                                 (cursor % bar) * 4 / bar + 1
@@ -1698,52 +1685,13 @@ impl eframe::App for Studio {
                     );
                     label(
                         ui,
-                        if self.media_view {
+                        if self.media_transport {
                             "MIN.SEC"
                         } else {
                             "BAR.BEAT"
                         },
                     );
-                    ui.separator();
-                    ui.add(
-                        egui::DragValue::new(&mut self.s.bpm)
-                            .range(60.0..=200.)
-                            .speed(0.5)
-                            .suffix(" BPM"),
-                    );
-                    let mut bars = self.s.bars;
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut bars)
-                                .range(2..=session::MAX_BARS)
-                                .suffix(" bars"),
-                        )
-                        .changed()
-                    {
-                        self.s.resize(bars)
-                    }
-                    egui::ComboBox::from_id_salt("key")
-                        .selected_text(self.s.key_name())
-                        .show_ui(ui, |ui| {
-                            for (i, n) in [
-                                "C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B",
-                            ]
-                            .into_iter()
-                            .enumerate()
-                            {
-                                ui.selectable_value(&mut self.s.root, i as u8, n);
-                            }
-                            ui.separator();
-                            ui.selectable_value(&mut self.s.minor, true, "Minor");
-                            ui.selectable_value(&mut self.s.minor, false, "Major");
-                        });
-                    ui.add(egui::Slider::new(&mut self.s.master, 0.0..=1.).text("Master"));
-                    ui.add(egui::Slider::new(&mut self.s.swing, 0.5..=0.72).text("Swing"));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        label(ui, "44.1 kHz WAV / stereo");
-                    });
                 });
-                self.changed(before);
             });
         egui::TopBottomPanel::bottom("status")
             .frame(
@@ -1781,27 +1729,38 @@ impl eframe::App for Studio {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG).inner_margin(14))
             .show(ctx, |ui| {
-                if self.media_view {
-                    self.media_panel(ui);
-                    return;
+                let mut workspace = egui::ScrollArea::vertical()
+                    .id_salt("workspace")
+                    .auto_shrink([false, false]);
+                if std::mem::take(&mut self.reveal_audio) {
+                    workspace = workspace.vertical_scroll_offset(0.);
                 }
-                self.timeline(ui);
-                ui.add_space(12.);
-                ui.horizontal(|ui| {
-                    if button(ui, "Clip editor", !self.mixer).clicked() {
-                        self.mixer = false
+                workspace.show(ui, |ui| {
+                    if self.attachment.is_some()
+                        || self.media_job.is_some()
+                        || !self.media_status.is_empty()
+                    {
+                        self.media_panel(ui);
+                        ui.add_space(12.);
                     }
-                    if button(ui, "Mixer", self.mixer).clicked() {
-                        self.mixer = true
+                    self.timeline(ui);
+                    ui.add_space(12.);
+                    ui.horizontal(|ui| {
+                        if button(ui, "Clip editor", !self.mixer).clicked() {
+                            self.mixer = false
+                        }
+                        if button(ui, "Mixer", self.mixer).clicked() {
+                            self.mixer = true
+                        }
+                        ui.separator();
+                        label(ui, "Selected track · local changes are reversible");
+                    });
+                    if self.mixer {
+                        self.mixing(ui)
+                    } else {
+                        self.editor(ui)
                     }
-                    ui.separator();
-                    label(ui, "Selected track · local changes are reversible");
                 });
-                if self.mixer {
-                    self.mixing(ui)
-                } else {
-                    self.editor(ui)
-                }
             });
         if self.files {
             self.file_panel(ctx)
