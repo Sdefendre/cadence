@@ -4,7 +4,7 @@ use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::Sender,
-        Arc,
+        Arc, Mutex,
     },
 };
 use symphonia::core::{
@@ -176,6 +176,11 @@ pub enum MediaEvent {
     Separated(Vec<Lane>),
     Failed(String),
 }
+// Retain one recent separation in memory so reattaching the same audio can
+// skip neural inference. A different attachment releases the cached samples.
+static RECENT_STEMS: Mutex<Option<(ClipAudio, Vec<Lane>)>> = Mutex::new(None);
+const MAX_RECENT_STEMS_BYTES: usize = 512 * 1024 * 1024;
+
 pub fn load_and_separate(
     path: PathBuf,
     rate: u32,
@@ -193,9 +198,38 @@ pub fn load_and_separate(
             if cancel.load(Ordering::Relaxed) {
                 return Err("Cancelled".into());
             }
-            let stems = separate(&source, &tx, &cancel)?;
+            let cached = {
+                let mut recent = RECENT_STEMS.lock().map_err(|e| e.to_string())?;
+                match recent.as_ref() {
+                    Some((input, stems))
+                        if input.rate == source.rate
+                            && input.samples.as_slice() == source.samples.as_slice() =>
+                    {
+                        Some(stems.clone())
+                    }
+                    _ => {
+                        *recent = None;
+                        None
+                    }
+                }
+            };
+            let stems = if let Some(stems) = cached {
+                stems
+            } else {
+                separate(&source, &tx, &cancel)?
+            };
             if cancel.load(Ordering::Relaxed) {
                 return Err("Cancelled".into());
+            }
+            let sample_count = source.samples.len()
+                + stems
+                    .iter()
+                    .map(|lane| lane.audio.samples.len())
+                    .sum::<usize>();
+            if sample_count <= MAX_RECENT_STEMS_BYTES / std::mem::size_of::<f32>() {
+                if let Ok(mut recent) = RECENT_STEMS.lock() {
+                    *recent = Some((source, stems.clone()));
+                }
             }
             tx.send(MediaEvent::Separated(stems))
                 .map_err(|_| "Cancelled".to_owned())?;
@@ -307,7 +341,10 @@ fn separate(
     #[cfg(target_os = "macos")]
     {
         use burn::backend::wgpu::{graphics::AutoGraphicsApi, init_setup, RuntimeOptions};
-        init_setup::<AutoGraphicsApi>(&device, RuntimeOptions::default());
+        static GPU_READY: std::sync::Once = std::sync::Once::new();
+        GPU_READY.call_once(|| {
+            init_setup::<AutoGraphicsApi>(&device, RuntimeOptions::default());
+        });
     }
     let model = Demucs::<B>::from_bytes(ModelOptions::SixStem, &bytes, device)
         .map_err(|e| format!("Stem model load failed: {e}"))?;
@@ -347,7 +384,8 @@ fn separate(
         label: "Separating vocals, drums, bass, guitar, piano and other…".into(),
         fraction: None,
     });
-    let stems = pollster::block_on(model.separate_with_listener(
+    let stems = pollster::block_on(separate_with_crossfades(
+        &model,
         &left,
         &right,
         a.rate,
@@ -383,6 +421,83 @@ fn separate(
     Ok(out)
 }
 
+#[cfg(feature = "stem-separation")]
+async fn separate_with_crossfades<B: burn::prelude::Backend>(
+    model: &demucs_core::Demucs<B>,
+    left: &[f32],
+    right: &[f32],
+    rate: u32,
+    listener: &mut impl demucs_core::listener::ForwardListener,
+) -> demucs_core::Result<Vec<demucs_core::Stem>> {
+    use demucs_core::{
+        dsp::resample::resample_channel, listener::ForwardEvent, DemucsError, Stem, TRAINING_LENGTH,
+    };
+    const MODEL_RATE: u32 = 44_100;
+    const OVERLAP: usize = TRAINING_LENGTH / 8;
+    const STRIDE: usize = TRAINING_LENGTH - OVERLAP;
+
+    if left.len() as u64 * MODEL_RATE as u64 <= TRAINING_LENGTH as u64 * rate as u64 {
+        return model
+            .separate_with_listener(left, right, rate, listener)
+            .await;
+    }
+
+    let to_model_rate =
+        |samples| resample_channel(samples, rate, MODEL_RATE).map_err(DemucsError::Dsp);
+    let left = to_model_rate(left)?;
+    let right = to_model_rate(right)?;
+    let total = left.len().saturating_sub(TRAINING_LENGTH).div_ceil(STRIDE) + 1;
+    let mut result: Vec<Stem> = Vec::new();
+
+    for index in 0..total {
+        if listener.is_cancelled() {
+            return Err(DemucsError::Cancelled);
+        }
+        listener.on_event(ForwardEvent::ChunkStarted { index, total });
+        let start = index * STRIDE;
+        let end = (start + TRAINING_LENGTH).min(left.len());
+        let stems = model
+            .separate_with_listener(&left[start..end], &right[start..end], MODEL_RATE, listener)
+            .await?;
+
+        if index == 0 {
+            result = stems;
+            for stem in &mut result {
+                stem.left.reserve(left.len() - stem.left.len());
+                stem.right.reserve(right.len() - stem.right.len());
+            }
+        } else {
+            for (dest, stem) in result.iter_mut().zip(stems) {
+                append_crossfade(&mut dest.left, &stem.left, OVERLAP);
+                append_crossfade(&mut dest.right, &stem.right, OVERLAP);
+            }
+        }
+        listener.on_event(ForwardEvent::ChunkDone { index, total });
+    }
+
+    if listener.is_cancelled() {
+        return Err(DemucsError::Cancelled);
+    }
+    if rate != MODEL_RATE {
+        for stem in &mut result {
+            stem.left = resample_channel(&stem.left, MODEL_RATE, rate).map_err(DemucsError::Dsp)?;
+            stem.right =
+                resample_channel(&stem.right, MODEL_RATE, rate).map_err(DemucsError::Dsp)?;
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(feature = "stem-separation")]
+fn append_crossfade(dest: &mut Vec<f32>, segment: &[f32], overlap: usize) {
+    let start = dest.len() - overlap;
+    for (i, (&next, previous)) in segment.iter().zip(dest[start..].iter_mut()).enumerate() {
+        let blend = i as f32 / (overlap - 1) as f32;
+        *previous = *previous * (1. - blend) + next * blend;
+    }
+    dest.extend_from_slice(&segment[overlap..]);
+}
+
 pub fn write_wav(a: &ClipAudio, path: &Path) -> Result<(), String> {
     let mut out = hound::WavWriter::create(
         path,
@@ -403,6 +518,14 @@ pub fn write_wav(a: &ClipAudio, path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "stem-separation")]
+    #[test]
+    fn overlap_crossfade_preserves_timing_and_endpoints() {
+        let mut first = vec![0., 1., 1., 1.];
+        append_crossfade(&mut first, &[3., 3., 3., 4.], 3);
+        assert_eq!(first, [0., 1., 2., 3., 4.]);
+    }
+
     #[test]
     fn live_mute_solo() {
         let a = ClipAudio::new(vec![0.2, 0.3, 0.1, 0.2], 44100).unwrap();

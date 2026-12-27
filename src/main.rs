@@ -581,7 +581,10 @@ impl Studio {
                                             }
                                         });
                                     });
-                                    let w = (ui.available_width() - 136.).max(60.);
+                                    let controls_width = 132.;
+                                    let spacing = ui.spacing().item_spacing.x;
+                                    let w =
+                                        (ui.available_width() - controls_width - spacing).max(20.);
                                     ui.allocate_ui_with_layout(
                                         Vec2::new(w, 48.),
                                         egui::Layout::top_down(egui::Align::Min),
@@ -601,10 +604,9 @@ impl Studio {
                                         },
                                     );
                                     ui.vertical(|ui| {
-                                        ui.add(
-                                            egui::Slider::new(&mut lane.gain, 0.0..=1.5)
-                                                .text("Gain"),
-                                        );
+                                        ui.spacing_mut().slider_width = 72.;
+                                        ui.add(egui::Slider::new(&mut lane.gain, 0.0..=1.5))
+                                            .on_hover_text("Stem gain");
                                         if ui.small_button("Export WAV").clicked() {
                                             click_export = true;
                                         }
@@ -1199,9 +1201,14 @@ impl Studio {
         self.changed(before)
     }
     fn ai_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        egui::TopBottomPanel::bottom("producer_composer")
+            .frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin {
+                top: 8,
+                ..egui::Margin::ZERO
+            }))
+            .show_inside(ui, |ui| self.chat_composer(ui, ctx));
         ui.horizontal(|ui| {
-            ui.label(RichText::new("✦").size(20.).color(VIOLET));
-            title(ui, "Producer");
+            ui.label(RichText::new("Producer").size(20.).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Settings").clicked() {
                     self.settings = !self.settings
@@ -1265,7 +1272,7 @@ impl Studio {
             if ui
                 .add_enabled(
                     self.models_job.is_none(),
-                    egui::Button::new("Refresh model list"),
+                    egui::Button::new("Refresh models").small(),
                 )
                 .clicked()
             {
@@ -1330,9 +1337,9 @@ impl Studio {
         label(
             ui,
             if provider == Provider::Studio || provider == Provider::Qwen {
-                "LOCAL SESSION • user controls apply"
+                "Runs on this Mac"
             } else {
-                "REMOTE API • session metadata sent only on Ask"
+                "Sends session metadata when you ask"
             },
         );
         if let Some(a) = &self.attachment {
@@ -1366,26 +1373,50 @@ impl Studio {
                 self.media_view = true;
             }
         }
-        let space = (ui.available_height() - 220. - if self.pending.is_some() { 155. } else { 0. })
-            .max(55.);
+        let space =
+            (ui.available_height() - if self.pending.is_some() { 155. } else { 0. }).max(32.);
         egui::ScrollArea::vertical()
             .id_salt("ai_chat")
             .max_height(space)
             .stick_to_bottom(true)
             .show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 for (role, msg) in &self.chat {
-                    egui::Frame::new()
-                        .fill(if role == "You" {
-                            Color32::from_rgb(41, 49, 65)
-                        } else {
-                            CARD
-                        })
-                        .corner_radius(6.)
-                        .inner_margin(10)
-                        .show(ui, |ui| {
-                            label(ui, role);
-                            ui.label(RichText::new(msg).size(13.));
-                        });
+                    let from_user = role == "You";
+                    let bubble_width = ui.available_width() * 0.88;
+                    let layout = if from_user {
+                        egui::Layout::right_to_left(egui::Align::Min)
+                    } else {
+                        egui::Layout::left_to_right(egui::Align::Min)
+                    };
+                    ui.with_layout(layout, |ui| {
+                        egui::Frame::new()
+                            .fill(if from_user {
+                                Color32::from_rgb(42, 45, 67)
+                            } else {
+                                CARD
+                            })
+                            .stroke(Stroke::new(1.0_f32, BORDER))
+                            .corner_radius(egui::CornerRadius {
+                                nw: if from_user { 11 } else { 3 },
+                                ne: if from_user { 3 } else { 11 },
+                                sw: 11,
+                                se: 11,
+                            })
+                            .inner_margin(10)
+                            .show(ui, |ui| {
+                                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                    ui.set_max_width((bubble_width - 22.).max(80.));
+                                    ui.label(
+                                        RichText::new(role)
+                                            .size(11.)
+                                            .strong()
+                                            .color(if from_user { VIOLET } else { ACCENT }),
+                                    );
+                                    ui.add(egui::Label::new(RichText::new(msg).size(14.)).wrap());
+                                });
+                            });
+                    });
                 }
             });
         if let Some((base, plan)) = &self.pending {
@@ -1478,63 +1509,68 @@ impl Studio {
             self.pending = None;
             self.status = "AI proposal discarded".into()
         }
-        ui.horizontal_wrapped(|ui| {
-            for p in ["Make dark techno", "Add a bass phrase", "Make it slower"] {
-                if ui.small_button(p).clicked() {
-                    self.draft = p.into();
+    }
+    fn chat_composer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.chat.len() == 1 && self.draft.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                for prompt in ["Make dark techno", "Add a bass phrase", "Make it slower"] {
+                    if button(ui, prompt, false).clicked() {
+                        self.draft = prompt.into();
+                    }
                 }
-            }
-        });
-        ui.horizontal(|ui| {
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("+").size(20.).strong())
-                        .min_size(Vec2::new(34., 32.)),
-                )
-                .on_hover_text("Attach MP3 or WAV for local stem separation")
-                .clicked()
-            {
-                self.choose_media();
-            }
-            label(ui, "Attach audio · auto separate");
-        });
-        ui.add(
-            egui::TextEdit::multiline(&mut self.draft)
-                .desired_rows(3)
-                .desired_width(f32::INFINITY)
-                .hint_text("Describe a sound or direct a session edit…"),
-        );
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    self.ai_job.is_none() && !self.draft.trim().is_empty(),
-                    egui::Button::new(
-                        RichText::new(if self.ai_job.is_some() {
-                            "Working…"
-                        } else {
-                            "Ask Cadence ↗"
-                        })
-                        .color(BG)
-                        .strong(),
-                    )
-                    .fill(ACCENT),
-                )
-                .clicked()
-            {
-                self.ask()
-            }
-            if self.ai_job.is_some() {
-                ui.spinner();
-                if ui.button("Cancel").clicked() {
-                    self.ai_job = None;
-                    self.status = "Stopped waiting; no edits applied".into();
-                }
-            }
-        });
-        label(ui, "AI proposes changes. You remain in control.");
-        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) {
-            self.ask()
+            });
         }
+        egui::Frame::new()
+            .fill(BG)
+            .stroke(Stroke::new(1.0_f32, BORDER))
+            .corner_radius(12.)
+            .inner_margin(9)
+            .show(ui, |ui| {
+                let editor = ui.add(
+                    egui::TextEdit::multiline(&mut self.draft)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Describe the sound or edit you want…")
+                        .frame(false),
+                );
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if button(ui, "+ Audio", false)
+                        .on_hover_text("Attach MP3 or WAV for local stem separation")
+                        .clicked()
+                    {
+                        self.choose_media();
+                    }
+                    if self.ai_job.is_some() {
+                        ui.spinner();
+                        if ui.button("Cancel").clicked() {
+                            self.ai_job = None;
+                            self.status = "Stopped waiting; no edits applied".into();
+                        }
+                    } else {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let ready = !self.draft.trim().is_empty();
+                            if ui
+                                .add_enabled(
+                                    ready,
+                                    egui::Button::new(RichText::new("Send").color(BG).strong())
+                                        .fill(ACCENT)
+                                        .corner_radius(7.),
+                                )
+                                .on_hover_text("Send to Producer (⌘ Return)")
+                                .clicked()
+                                || (ready
+                                    && editor.has_focus()
+                                    && ctx.input(|i| {
+                                        i.modifiers.command && i.key_pressed(egui::Key::Enter)
+                                    }))
+                            {
+                                self.ask();
+                            }
+                        });
+                    }
+                });
+            });
     }
     fn file_panel(&mut self, ctx: &egui::Context) {
         let mut open = self.files;
