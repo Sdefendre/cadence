@@ -33,10 +33,11 @@ struct LocalMusicLibraryTests {
     let match = try #require(matches.first)
     #expect(match.title == "Practice Song")
     #expect(!match.id.contains(folder.path))
-    #expect(try library.url(for: match.id) == song)
+    let resolved = try library.url(for: match.id)
+    #expect(resolved.resolvingSymlinksInPath().path == song.resolvingSymlinksInPath().path)
     let window = ProjectWindowModel(document: CadenceDocument(project: Project()))
     defer { window.engine.shutDown() }
-    try await window.addLibraryTrack(song, action: "Import Local Music")
+    try await window.addLibraryTrack(resolved, action: "Import Local Music")
     #expect(window.project.tracks.count == 1)
     #expect(window.stemSplitTarget != nil)
     #expect(window.selectedTrack?.name == "Practice Song")

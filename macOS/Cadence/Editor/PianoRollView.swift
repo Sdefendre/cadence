@@ -60,6 +60,29 @@ private struct PianoRollHeader: View {
   @State private var velocity = 100.0
 
   var body: some View {
+    HStack(spacing: 10) {
+      // Keep the close button in reach when the inspector and AI Producer are
+      // both open. The toolbar can scroll without widening the whole window.
+      GeometryReader { proxy in
+        ScrollView(.horizontal, showsIndicators: false) {
+          controls.frame(minWidth: proxy.size.width, minHeight: proxy.size.height)
+        }
+      }
+      Button("Close Editor", systemImage: "xmark") { model.window.isEditorVisible = false }
+        .buttonStyle(ThemeButtonStyle(width: 22, height: 18))
+    }
+    .controlSize(.small)
+    .padding(.horizontal, 10)
+    .frame(height: 30)
+    .background(LinearGradient(colors: [Theme.controlBarTop, Theme.controlBarBottom], startPoint: .top, endPoint: .bottom))
+    .overlay(alignment: .bottom) {
+      Rectangle().fill(Theme.separator).frame(height: 1)
+    }
+    .onChange(of: model.selectedNoteIDs, initial: true) { syncVelocity() }
+    .onChange(of: model.notes) { syncVelocity() }
+  }
+
+  private var controls: some View {
     HStack(spacing: 12) {
       // Only worth showing when there's a choice of editors.
       if model.availableEditors.count > 1 {
@@ -221,19 +244,8 @@ private struct PianoRollHeader: View {
         }
         .buttonStyle(ThemeButtonStyle(width: 26, height: 20))
       }
-
-      Button("Close Editor", systemImage: "xmark") { model.window.isEditorVisible = false }
-        .buttonStyle(ThemeButtonStyle(width: 22, height: 18))
     }
-    .controlSize(.small)
-    .padding(.horizontal, 10)
-    .frame(height: 30)
-    .background(LinearGradient(colors: [Theme.controlBarTop, Theme.controlBarBottom], startPoint: .top, endPoint: .bottom))
-    .overlay(alignment: .bottom) {
-      Rectangle().fill(Theme.separator).frame(height: 1)
-    }
-    .onChange(of: model.selectedNoteIDs, initial: true) { syncVelocity() }
-    .onChange(of: model.notes) { syncVelocity() }
+    .fixedSize(horizontal: true, vertical: false)
   }
 
   /// Shows the first selected note's velocity.

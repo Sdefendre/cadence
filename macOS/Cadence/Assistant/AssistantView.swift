@@ -12,7 +12,7 @@ struct AssistantView: View {
     let assistant = model.assistant
     VStack(spacing: 0) {
       HStack(spacing: 9) {
-        Image(systemName: "waveform.badge.sparkles").foregroundStyle(Theme.agent)
+        Image(systemName: "sparkles").foregroundStyle(Theme.agent)
         Text("AI Producer").font(Theme.font(13, weight: .semibold))
         Spacer()
         Button("Studio tools", systemImage: "slider.horizontal.3") { browsing.toggle() }
