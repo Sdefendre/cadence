@@ -127,11 +127,21 @@ struct BounceDialogTests {
     #expect(undoManager.undoActionName == "Analyze Whole Song")
     // The window's view does this after every change.
     window.projectDidChange()
+    // The document updates synchronously. AUv3 publishes parameter changes from
+    // its own process and the host may briefly read the previous measurement.
+    let analysedState = try #require(window.stereoOutMastering?.state)
+    for _ in 0..<40 where measured() == CadenceEffect.MasteringParameter.notMeasured {
+      try await Task.sleep(for: .milliseconds(25))
+    }
     let analysed = try #require(measured())
     #expect(analysed > -40 && analysed < 0, "The live Mastering knows the song's loudness (\(analysed) LUFS)")
 
     undoManager.undo()
     window.projectDidChange()
+    #expect(window.stereoOutMastering?.state != analysedState)
+    for _ in 0..<40 where measured() != CadenceEffect.MasteringParameter.notMeasured {
+      try await Task.sleep(for: .milliseconds(25))
+    }
     #expect(measured() == CadenceEffect.MasteringParameter.notMeasured, "Undo puts the settings back")
   }
 }
