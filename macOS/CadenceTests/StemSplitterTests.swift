@@ -183,7 +183,9 @@ struct StemSplitterTests {
 /// Split into Stems in a song window.
 @MainActor
 struct StemSplitWindowTests {
-  @Test(arguments: [false, true]) func aRegionIsSplitIntoAFolderOfStems(fromChat: Bool) async throws {
+  enum Source: CaseIterable { case dialog, shortcut, deepSeek }
+
+  @Test(arguments: Source.allCases) func aRegionIsSplitIntoAFolderOfStems(source: Source) async throws {
     try #require(ProjectWindowModel.stemModelURL != nil)
     // Three seconds of kicks and a chord, as a stereo WAV.
     let rate = 44_100.0, count = Int(rate * 3)
@@ -204,6 +206,7 @@ struct StemSplitWindowTests {
 
     let document = CadenceDocument(project: Project())
     let window = ProjectWindowModel(document: document)
+    defer { window.engine.shutDown() }
     let undoManager = UndoManager()
     undoManager.groupsByEvent = false
     window.undoManager = undoManager
@@ -216,24 +219,42 @@ struct StemSplitWindowTests {
     window.selectedRegionIDs = [region.id]
     #expect(window.stemSplitTarget?.id == region.id)
     undoManager.beginUndoGrouping()
-    if fromChat {
-      window.assistant.draft = "Split into stems and mute vocals"
-      window.assistant.send(in: window)
-      while window.assistant.isResponding { try await Task.sleep(for: .milliseconds(25)) }
-      #expect(window.assistant.messages.last?.role == .assistant)
-    } else {
+    switch source {
+    case .dialog:
       window.showStemSplit()
       await window.startStemSplit()?.value
+    case .shortcut:
+      window.assistant.draft = "Split into stems and mute vocals"
+      window.assistant.send(in: window)
+    case .deepSeek:
+      // Exercise the same review and sequential execution path without contacting OpenRouter.
+      let router = ProducerConnection(provider: .openRouter, model: ProducerProvider.deepSeek1214, key: "")
+      let content = """
+      {"reply":"I'll split the mix, mute vocals and add two tracks.","commands":[
+        {"name":"split_stems","arguments":{"muteVocals":true}},
+        {"name":"create_track","arguments":{"kind":"audio","name":"Take A"}},
+        {"name":"create_track","arguments":{"kind":"audio","name":"Take B"}}]}
+      """
+      let plan = try router.parse(["choices": [["finish_reason": "stop", "message": ["content": .string(content)]]]])
+      window.assistant.pending = .init(snapshot: .init(window), commands: plan.commands)
+      #expect(window.project.tracks.count == 1)
+      window.assistant.apply(in: window)
+    }
+    if source != .dialog {
+      while window.assistant.isResponding { try await Task.sleep(for: .milliseconds(25)) }
+      #expect(window.assistant.messages.last?.role == .assistant)
     }
     undoManager.endUndoGrouping()
     #expect(window.errorMessage == nil)
     #expect(window.stemSplit == nil, "The dialog closes when it's done")
     let names = window.project.tracks.map(\.name)
-    #expect(names == ["Mix", "Groove Stems", "Mix Drums", "Mix Bass", "Mix Other", "Mix Vocals"])
+    let expected = ["Mix", "Groove Stems", "Mix Drums", "Mix Bass", "Mix Other", "Mix Vocals"]
+    try #require(names == expected + (source == .deepSeek ? ["Take A", "Take B"] : []))
+    #expect(window.project.tracks.dropFirst(expected.count).allSatisfy { $0.kind == .audio && $0.regions.isEmpty })
     #expect(window.project.tracks[0].regions[0].isMuted)
-    #expect(window.project.tracks.filter { $0.channel.isMuted }.map(\.name) == (fromChat ? ["Mix Vocals"] : []))
+    #expect(window.project.tracks.filter { $0.channel.isMuted }.map(\.name) == (source == .dialog ? [] : ["Mix Vocals"]))
     // The stems are real files, as long as the region.
-    for track in window.project.tracks[2...] {
+    for track in window.project.tracks[2..<expected.count] {
       guard case .audio(let content) = track.regions.first?.content,
         let stem = window.project.audioFiles.first(where: { $0.id == content.fileID })
       else {
@@ -243,7 +264,7 @@ struct StemSplitWindowTests {
       #expect(abs(Double(stem.frameCount) / stem.sampleRate - 3) < 0.05)
       #expect(document.url(for: stem).map { FileManager.default.fileExists(atPath: $0.path) } == true)
     }
-    #expect(undoManager.undoActionName == "Split into Stems")
+    if source != .deepSeek { #expect(undoManager.undoActionName == "Split into Stems") }
     undoManager.undo()
     #expect(window.project.tracks.map(\.name) == ["Mix"] && !window.project.tracks[0].regions[0].isMuted)
   }

@@ -63,11 +63,12 @@ struct CadenceProducerTests {
     let prompt = try #require(body["messages"]?.arrayValue?.first?["content"]?.stringValue)
     #expect(AgentToolbox.tools.allSatisfy { prompt.contains($0.name + "(") })
     #expect(body["response_format"]?["type"] == "json_object")
-    let router = ProducerConnection(provider: .openRouter, model: ProducerProvider.openRouter.defaultModel, key: "synthetic-router")
+    let router = ProducerConnection(provider: .openRouter, model: "openrouter/free", key: "synthetic-router")
     let routerReq = try router.makeRequest(request: "Mix", song: [:])
     let routerBody = try JSONDecoder().decode(AgentValue.self, from: #require(routerReq.httpBody))
     #expect(routerBody["tools"]?.arrayValue?.count == AgentToolbox.tools.count)
-    #expect(routerBody["model"] == "deepseek/deepseek-v4.1-flash-1214")
+    #expect(routerBody["model"] == "openrouter/free")
+    #expect(routerBody["response_format"] == nil)
     #expect(routerReq.url?.host == "openrouter.ai")
     let function: AgentValue = ["name": "set_panel", "arguments": #"{"panel":"mixer","visible":true}"#]
     let response = try qwen.parse(["choices": [["message": ["tool_calls": [["function": function]]]]]])
@@ -82,6 +83,44 @@ struct CadenceProducerTests {
     }
     let parsed = try cloud.parse(["output": [["type": "function_call", "name": "split_stems", "arguments": #"{"muteVocals":true}"#]]])
     #expect(parsed.commands.first?.arguments["muteVocals"] == true)
+  }
+
+  @Test func deepSeekRequestsOnePlanForTheEntireEdit() throws {
+    let window = ProjectWindowModel(document: CadenceDocument(project: Project()))
+    defer { window.engine.shutDown() }
+    let prompt = "Split the track, mute the vocals and add new tracks."
+    #expect(try ProducerCommand.parse(prompt, in: window) == nil)
+    let router = ProducerConnection(provider: .openRouter, model: ProducerProvider.openRouter.defaultModel, key: "synthetic-router")
+    let request = try router.makeRequest(request: prompt, song: ["title": "User metadata"])
+    let body = try JSONDecoder().decode(AgentValue.self, from: #require(request.httpBody))
+    #expect(body["model"] == "deepseek/deepseek-v4.1-flash-1214")
+    #expect(body["response_format"]?["type"] == "json_object")
+    #expect(body["temperature"] == 0)
+    #expect(body["tools"] == nil && body["tool_choice"] == nil)
+    let messages = try #require(body["messages"]?.arrayValue)
+    #expect(messages.map { $0["role"] } == ["system", "user"])
+    let instructions = try #require(messages.first?["content"]?.stringValue)
+    #expect(AgentToolbox.tools.allSatisfy { instructions.contains($0.name) })
+    #expect(!instructions.contains("User metadata"))
+    #expect(messages.last?["content"]?.stringValue?.contains(prompt) == true)
+  }
+
+  @Test func deepSeekRejectsTruncatedAndMalformedBatches() throws {
+    let router = ProducerConnection(provider: .openRouter, model: ProducerProvider.deepSeek1214, key: "")
+    let split: AgentValue = ["name": "split_stems", "arguments": ["muteVocals": true]]
+    func response(_ plan: AgentValue, finish: AgentValue = "stop") -> AgentValue {
+      ["choices": [["finish_reason": finish, "message": ["content": .string(plan.jsonString)]]]]
+    }
+    #expect(throws: AgentError.self) { try router.parse(response(["commands": [split]], finish: "length")) }
+    #expect(throws: AgentError.self) { try router.parse(response(["reply": "Ready"])) }
+    #expect(throws: AgentError.self) {
+      try router.parse(response(["commands": [split, ["name": "create_track", "arguments": ["count": 2]]]]))
+    }
+    #expect(throws: AgentError.self) {
+      try router.parse(response(["commands": .array(Array(repeating: split, count: 13))]))
+    }
+    let answer = try router.parse(response(["reply": "Which recording?", "commands": []]))
+    #expect(answer.commands.isEmpty && answer.reply == "Which recording?")
   }
 
   @Test func perProviderKeysAndSubscription() throws {

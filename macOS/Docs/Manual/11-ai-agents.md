@@ -44,6 +44,12 @@ For online material, try “Search CC0 for beach ambience”. Cadence sends the 
 
 Choose **Import**, **Download**, or type “Import 1” to use the first result. The imported region is selected on a new track. Type “Split into stems and mute vocals” to keep the instrumental mix. You can unmute the vocals at any time.
 
+### Set up a recording session with DeepSeek
+
+Select a full mix, choose OpenRouter’s DeepSeek 1214 model and ask “Split the track, mute the vocals and add new tracks.” Review the split and both **Create Track** actions together, then click **Apply** once. Cadence separates the mix on your Mac, mutes the original clip and vocal stem, and leaves drums, bass and other instruments playing.
+
+When you ask for extra tracks without a number, DeepSeek defaults to proposing two. You can specify a different count, type or names in the same message.
+
 ## What it is
 
 An AI agent is a program that uses an AI model to carry out tasks by calling *tools*. Cadence offers tools for making music through **MCP** (the Model Context Protocol), a standard way for agents to use apps. Claude Code, Claude Desktop and many other agents speak it.
