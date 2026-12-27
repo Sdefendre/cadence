@@ -21,7 +21,11 @@ struct PublicAudioLibraryTests {
       #expect(url.scheme == "https")
       #expect(url.host == "archive.org")
       #expect(url.path == "/advancedsearch.php")
-      #expect(url.query?.contains("mediatype") == true)
+      let fields = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+      let query = try #require(fields?.first(where: { $0.name == "q" })?.value)
+      #expect(query.contains("mediatype:audio"))
+      #expect(query.contains(#"format:"VBR MP3""#))
+      #expect(query.contains("licenseurl:"))
       return searchJSON
     }, download: { _, _ in Issue.record("Search never downloads audio") })
 

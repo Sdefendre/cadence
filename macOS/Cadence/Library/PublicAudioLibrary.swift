@@ -82,8 +82,11 @@ actor PublicAudioLibrary {
     }
     var components = URLComponents(string: "https://archive.org/advancedsearch.php")!
     let licenseFilter = #"(licenseurl:"https://creativecommons.org/publicdomain/zero/1.0/" OR licenseurl:"http://creativecommons.org/publicdomain/zero/1.0/")"#
+    // Exclude items that have only text, video, or a non-MP3 audio format.
+    // Item metadata still needs rechecking at download time for size and license.
+    let mp3Filter = #"(format:"VBR MP3" OR format:"MP3" OR format:"128Kbps MP3" OR format:"64Kbps MP3" OR format:"320Kbps MP3")"#
     components.queryItems = [
-      .init(name: "q", value: "mediatype:audio AND \(licenseFilter) AND (\(term))"),
+      .init(name: "q", value: "mediatype:audio AND \(licenseFilter) AND \(mp3Filter) AND (\(term))"),
       .init(name: "fl[]", value: "identifier"), .init(name: "fl[]", value: "title"),
       .init(name: "fl[]", value: "creator"), .init(name: "fl[]", value: "licenseurl"),
       .init(name: "rows", value: "12"), .init(name: "output", value: "json"),
