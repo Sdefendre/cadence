@@ -6,7 +6,7 @@ Cadence is the full macOS music workstation in this repository. License and sour
 
 The app provides the arrange window, piano roll, real-time mixer, recording and takes, Audio Unit instruments and effects, loop and sound libraries, Flex and Smart Tempo editing, bounces, project templates, an MCP server, and local four-stem separation. The AI Producer is open by default at the right edge. It can inspect the selection and workspace, create and edit tracks and regions, control playback and panels, operate mixer and effects, work with markers and sections, start supported file operations, run local stem separation, mute vocals, set clip gain and fades, and perform supported editor and transport actions. All app edits use the same undo system as the interface.
 
-The assistant's Tool menu is also a visible list of the tools it can call. Some actions still deliberately show a standard macOS file chooser or require hardware permissions, such as choosing a source recording or microphone.
+AI Producer's Tool menu is also a visible list of the tools it can call. Some actions still deliberately show a standard macOS file chooser or require hardware permissions, such as choosing a source recording or microphone.
 
 ## Models in the AI Producer
 

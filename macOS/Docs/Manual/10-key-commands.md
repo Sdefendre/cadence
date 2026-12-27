@@ -166,7 +166,7 @@ Click in the Piano Roll (or point at it) before pressing T.
 | --- | --- | --- |
 | Y | Show / Hide Library | Also the **Library** button and **View › Show Library**. |
 | O | Show or hide the Loop Browser | |
-| ⌃⌘A | Show / Hide Assistant | Also the **Assistant** button and **View › Show Assistant**. See [Chapter 11](11-ai-agents.md#the-assistant). |
+| ⌃⌘A | Show / Hide AI Producer | Also the **AI Producer** button and **View › Show AI Producer**. See [Chapter 11](11-ai-agents.md#ai-producer). |
 | I | Show / Hide Inspector | Also the **Inspector** button and **View › Show Inspector**. |
 | E | Show / Hide Editor | Also the **Editor** button and **View › Show Editor**. Opens the selected region in whichever editor suits it: Piano Roll, Step Editor, Step Sequencer, Drummer, Player, Takes or Flex Pitch. |
 | X | Show / Hide Mixer | Also the **Mixer** button and **View › Show Mixer**. The mixer and the editor share the bottom of the window, so showing one hides the other. |

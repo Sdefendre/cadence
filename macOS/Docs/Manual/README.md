@@ -18,7 +18,7 @@ If you're new to music apps like this, start with Chapter 1. It introduces the w
 | [8. Cadence Instruments, Effects and MIDI FX](08-instruments-effects-midi-fx.md) | Every Cadence effect and instrument with its controls and presets (the Electric Piano, the Organ and the Sampler's zones too), Mastering, and the MIDI FX |
 | [9. Library, Bounce, MIDI Files and Settings](09-library-bounce-files-settings.md) | Finding sounds, sound libraries and the Loop Browser, bouncing your song to an audio file or every track to its own file, MIDI file import and export, DAWproject (songs to and from other apps), and every setting (including your own key commands) |
 | [10. Key Commands](10-key-commands.md) | Every keyboard shortcut and mouse gesture, by area |
-| [11. Making Music with AI Agents](11-ai-agents.md) | The built-in Assistant (Apple Intelligence, on this Mac), and letting an AI agent such as Claude build, mix and master a song with you over MCP: setting it up, what it can do, and working with it |
+| [11. Making Music with AI Agents](11-ai-agents.md) | AI Producer, with Apple Intelligence, local and connected providers, plus external agents over MCP: setup, controls and privacy |
 
 ## Conventions
 

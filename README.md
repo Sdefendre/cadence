@@ -2,6 +2,8 @@
 
 Record, edit and mix audio and MIDI on your Mac. **AI Producer** sits beside the timeline, where you can ask for a new track, change an arrangement or separate a recording into stems.
 
+![Cadence workstation with AI Producer and Mixer](media/cadence-workstation-promo.png)
+
 ## Make an instrumental mix
 
 1. Drop an MP3 or WAV onto the timeline, or use the paperclip to choose a file.
@@ -15,6 +17,8 @@ Record, edit and mix audio and MIDI on your Mac. **AI Producer** sits beside the
 - Write and adjust notes in the piano roll, edit patterns and work with session players.
 - Route sends and inserts, load Audio Units and edit the master output.
 - Control the current project through AI Producer or the optional local MCP server.
+
+![Cadence Piano Roll with MIDI note velocities](media/cadence-piano-roll-promo.png)
 
 ## Find a recording
 
