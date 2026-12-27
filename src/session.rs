@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub const STEPS: usize = 16;
 pub const MAX_BARS: usize = 32;
@@ -263,17 +263,6 @@ impl Session {
         }
         Ok(())
     }
-    pub fn save(&self, path: &Path) -> Result<(), String> {
-        self.validate()?;
-        let doc = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(path, doc).map_err(|e| e.to_string())
-    }
-    pub fn load(path: &Path) -> Result<Self, String> {
-        let x: Self = serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-        x.validate()?;
-        Ok(x)
-    }
     pub fn import_wav(&mut self, path: PathBuf, bar: usize) -> Result<u64, String> {
         if bar >= self.bars {
             return Err("Invalid bar".into());
@@ -348,11 +337,13 @@ mod tests {
         assert!(Pattern::from_text("x", 0.5).is_err());
     }
     #[test]
-    fn save_roundtrip() {
+    fn legacy_session_opens_as_project() {
         let s = Session::default();
         let path = std::env::temp_dir().join(format!("cadence-test-{}.json", std::process::id()));
-        s.save(&path).unwrap();
-        assert_eq!(s, Session::load(&path).unwrap());
+        std::fs::write(&path, serde_json::to_vec(&s).unwrap()).unwrap();
+        let (session, attachment) = crate::project::load(&path, 48_000).unwrap();
+        assert_eq!(s, session);
+        assert!(attachment.is_none());
         std::fs::remove_file(path).unwrap();
     }
     #[test]
