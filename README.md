@@ -1,64 +1,45 @@
 # Cadence
 
-Cadence has two local macOS editions in this repository.
+Record, edit and mix audio and MIDI on your Mac. **AI Producer** sits beside the timeline, where you can ask for a new track, change an arrangement or separate a recording into stems.
 
-- [Native Cadence](macOS/README.md) is the full Swift macOS workstation. It has the Logic-style arrange window, recording, mixer, stem separation, Audio Units, and the AI Producer sidebar.
-- The Rust edition below is the earlier lightweight pattern and audio arrangement studio. The original Blood prototype is unchanged.
+## Make an instrumental mix
 
-## Rust edition
+1. Drop an MP3 or WAV onto the timeline, or use the paperclip to choose a file.
+2. Select the region and type **Split into stems and mute vocals**. Cadence creates separate tracks for drums, bass, vocals and other instruments. The original region stays in place, muted for comparison.
+3. Try **Solo drums**, **Show mixer** or **Add an audio track called Room Mic**. Undo an edit with ⌘Z.
+4. Save the session as a `.cadencestudio` package. Bounce a mix when you need a single audio file.
 
-## Run on macOS
+## Work in detail
 
-Requires Rust stable and the macOS command-line developer tools. From the project directory:
+- Capture takes, edit timing and pitch, arrange sections and automate a mix.
+- Write and adjust notes in the piano roll, edit patterns and work with session players.
+- Route sends and inserts, load Audio Units and edit the master output.
+- Control the current project through AI Producer or the optional local MCP server.
 
-```sh
-cargo build --locked -j 1
-cargo run --locked -j 1
-```
+## Find a recording
 
-A standalone executable is under target/debug/cadence. The app uses native egui rendering and CoreAudio via cpal; no browser, JavaScript, Blood runtime, or Python is required. Linux builds allow editor/exports and tests, but live audio playback is only implemented on macOS in this version.
+Use the magnifying glass in the composer. **Music on this Mac** searches local, unprotected recordings. **Online · CC0** searches Internet Archive for recordings marked CC0. Choose a result to add it to a new track. An Apple Music subscription alone does not supply an editable audio file.
 
-### Producer workflow
+## Build on macOS
 
-- Add synth tracks, click a bar to create or select its own 16-step clip, right click clips or track headers to clear/duplicate/remove. Per-bar patterns are independently editable.
-- Edit notes, velocity and octave in the step editor or piano roll. Use gain, pan, mute, solo and master controls in the mixer. Tempo, length, key and swing affect synthesis.
-- Play, pause, stop, loop and seek by clicking the bar ruler. Playback renders the current session on a worker; edits during playback apply on the next Play. Space toggles transport if a text field isn't focused; Command-Z / Shift-Command-Z undo/redo.
-- Project Files: save or open projects, import user-provided mono or stereo WAV audio as an audio track at the selected bar, export 44.1 kHz stereo PCM WAV. A .cadence file contains the tracks, imported WAVs, stems, and mix settings. Move or share that single file. Older .cadence.json projects can still be opened with their .audio folders and saved as a new .cadence file. Imported samples are not sent to AI services. Use + Attach audio to separate a local MP3 or WAV. There is no reconstruction-from-song-title feature.
-- AI Producer: select a provider and model, type an instruction, review the validated tool-call proposal, then Apply. The AI can add/remove/rename tracks, edit/copy/clear individual clips and notes, edit mixer, tempo, key, swing, master and length, or control play/stop, loop and seek. All session edits are transactional and undoable. If the session changes while the AI is working, the stale proposal cannot overwrite it.
-
-## Rust model support
-
-| Provider | Setup / route |
-|---|---|
-| Studio | Offline deterministic original-pattern composer. No network. |
-| Qwen | Default local `http://127.0.0.1:8080/v1`, `Qwen3.5-9B-Abliterated-Q6_K`. Existing OpenAI-compatible server; no key. Function tools when supported, structured JSON fallback for local model servers that reject function tooling. |
-| OpenRouter | `OPENROUTER_API_KEY` or enter session-only key in Settings. Default `deepseek/deepseek-v4.1-flash-1214`, plus model discovery. |
-| OpenAI | `OPENAI_API_KEY`, official Responses API. Eligible ChatGPT Pro/Business users may activate linked API credits separately; a subscription is not an API key. |
-| Grok | `XAI_API_KEY`, official xAI Responses API. Direct SuperGrok/X subscription authentication is not wired; API billing applies. |
-
-Credentials stay segregated by provider in memory, provider-specific environment variables, or the app’s dedicated macOS Keychain items; never saved into sessions. Selecting a remote provider does not send any requests by itself. Refresh model list uses the provider metadata endpoint; Ask sends the prompt and symbolic session metadata and neutral local playback state, not audio files or local source paths. No automatic paid fallback. Subscription authentication requires the provider's supported integration and is not represented as working if unavailable.
-
-## Rust tests and limitations
+The current build targets macOS 27 on Apple silicon. Use Xcode 27.3 with its command-line tools installed. From the repository root, run
 
 ```sh
-cargo test --locked
-cargo run --locked -- --bounce /tmp/cadence-original-preview.wav
+make build
+open build/Build/Products/Release/Cadence.app
 ```
 
-The starter synth sketch is original procedural material. No copyrighted recordings are bundled. This is a functional first producer-oriented alpha, not a full commercial DAW: live recording, plugin hosting, automation envelopes, true non-destructive sample trimming/time-stretching, MIDI device input, and per-track effects are not yet implemented. Earlier 0.3 checks verified a structured tempo change with DeepSeek via OpenRouter and a response from local Qwen. Direct OpenAI and xAI and live remote Stem Lab commands remain unverified. The optional verification command below makes a live, potentially billable request.
+The first build downloads and verifies the local stem model. The build script signs the app for your Mac. You can also open [the Xcode project](macOS/Cadence.xcodeproj) and select the **Cadence** scheme. See the [build guide](macOS/README.md) for signing and testing details.
 
-## Developer docs
+## AI Producer and privacy
 
-- [Architecture and verification](docs/ARCHITECTURE.md)
-- [AI provider configuration and edit tools](docs/AI_TOOLS.md)
+Apple Intelligence and local Qwen run on your Mac. ChatGPT through Codex, OpenRouter, OpenAI and Grok receive your prompt and project metadata when you ask them for a proposal. Review changes from these services and Qwen before applying them. Common commands such as **Mute vocals** and **Show mixer** run locally.
 
-### Attached audio and stems
+Audio files and stems stay on the Mac. Online searches send your query to Internet Archive. API keys can be saved as private, per-user plaintext files outside the repository. See [security and privacy](SECURITY.md) for details.
 
-Use + Attach audio, the + beside the Producer composer, or drag an MP3 or WAV into Cadence. The original waveform starts at bar 1 on the Arrangement grid. When local separation finishes, the six aligned stems appear as individual tracks. Play, seek, and loop all tracks together. Use the stem row’s mute or solo buttons and right-click its label for gain or WAV export. Project Files exports the full stereo mix. Saving keeps the original audio, separated stems, active mix, and each stem’s mute, solo, and gain. Opening restores these directly from disk. Try “play original”, “seek to 0:30”, “separation status”, “mute vocals”, “solo drums” or “pause”. These commands run locally. Provider proposals require Apply. Source audio remains on the device. [Design and separation details](docs/DESIGN_AND_STEMS.md).
+## Documentation
 
-On macOS, API keys may be stored using the masked Settings field and Save to macOS Keychain. The app reads its own provider-specific Keychain entries. OpenRouter also offers eligible OpenAI and Grok models; those requests are billed by OpenRouter.
-
-To verify a configured provider with a small synthetic tool-call request (this uses provider inference and may incur charges):
-```sh
-cargo run --locked -- --verify-provider openrouter
-```
+- [User manual](macOS/Docs/Manual/README.md)
+- [AI Producer and external agents](macOS/Docs/Manual/11-ai-agents.md)
+- [Contributing and testing](CONTRIBUTING.md)
+- [GNU GPL v3](LICENSE) and [source credits](macOS/NOTICE)

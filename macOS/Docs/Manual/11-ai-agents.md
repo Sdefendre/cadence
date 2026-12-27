@@ -36,6 +36,14 @@ Apple Intelligence keeps the most recent exchange for a follow-up such as "make 
 - **Keep keys private.** Cadence stores provider keys as mode-600 plaintext files under `~/Library/Application Support/Cadence Studio/Private/`. It does not use Keychain and never places a key in a project.
 - For bigger jobs (writing parts note by note, mixing a whole song, mastering and bouncing it), connect an agent over MCP as described below.
 
+## Find and import recordings
+
+Use the magnifying glass in AI Producer to search. For a local song, try “Search Music for Rain”. The app checks for playable audio in your Music library and its standard media folders. Streaming and protected items cannot be imported. For a recording in a different location, use the paperclip.
+
+For online material, try “Search CC0 for beach ambience”. Cadence sends the query to Internet Archive. The results show each item’s title and creator. Choose **Download** to import the first eligible MP3 in that item, up to 50 MB. An item can have several files. A search match may have no compatible file. Check the uploader’s attribution and the recording’s suitability before releasing a mix.
+
+Choose **Import**, **Download**, or type “Import 1” to use the first result. The imported region is selected on a new track. Type “Split into stems and mute vocals” to keep the instrumental mix. You can unmute the vocals at any time.
+
 ## What it is
 
 An AI agent is a program that uses an AI model to carry out tasks by calling *tools*. Cadence offers tools for making music through **MCP** (the Model Context Protocol), a standard way for agents to use apps. Claude Code, Claude Desktop and many other agents speak it.

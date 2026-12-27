@@ -10,12 +10,12 @@ The assistant's Tool menu is also a visible list of the tools it can call. Some 
 
 ## Models in the AI Producer
 
-Choose the provider button in the chat composer. Selecting a provider sends nothing. Sending an instruction shares the instruction and compact project metadata, such as track names, selection, tempo, and arrangement. It does not upload audio files, stems, source paths, or the private key file.
+Choose the provider button in the chat composer. Selecting a provider sends nothing. A model refresh requests a catalog. Online recording searches send the query to Internet Archive. Sending an instruction shares the instruction and compact project metadata, such as track names, selection, tempo, and arrangement. It does not upload audio files, stems, source paths, or the private key file.
 
 | Provider | Connection |
 | --- | --- |
 | Apple Intelligence | On-device on a supported Mac. Changes run immediately through the app's tools. |
-| Qwen | Your local OpenAI-compatible server at `http://127.0.0.1:8080/v1/chat/completions`. The default model is `Qwen3.5-9B-Abliterated-Q6_K`. No API key. |
+| Qwen | A local OpenAI-compatible server at `http://127.0.0.1:8080/v1/chat/completions`. The default model is `Qwen3.5-9B-Abliterated-Q6_K`. No API key. |
 | ChatGPT | The installed Codex CLI, signed in with your ChatGPT subscription. Cadence asks it for a structured proposal using a restricted, temporary read-only process. It uses no OpenAI API key and does not silently fall back to API billing. |
 | OpenRouter | Uses the saved OpenRouter key. The default model is `deepseek/deepseek-v4.1-flash-1214`. OpenRouter usage and pricing apply. |
 | OpenAI | Uses an OpenAI API key and the Responses API. API usage and pricing apply. |
@@ -31,7 +31,7 @@ These are plaintext files readable by processes running as your macOS account. P
 
 ## Projects and formats
 
-New projects use the `.cadencestudio` macOS document package. The Rust edition's `.cadence` archive is a separate format and remains usable in the Rust app. A project package contains the project data and imported audio, so do not put API keys inside it.
+New projects use the `.cadencestudio` macOS document package. The previous pattern editor used a separate archive format. Keep that editor for opening its projects. A project package contains the project data and imported audio, so do not put API keys inside it.
 
 ## Build
 
