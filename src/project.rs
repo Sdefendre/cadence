@@ -70,31 +70,70 @@ impl Attachment {
 }
 
 type ProjectArchive = ZipArchive<BufReader<File>>;
+type SharedArchive = Arc<Mutex<ProjectArchive>>;
+
+#[derive(Clone)]
+struct BundledWav {
+    archive: SharedArchive,
+    asset: u64,
+}
+
+pub struct SavedProject {
+    pub path: PathBuf,
+    imported_wavs: HashMap<PathBuf, BundledWav>,
+}
 
 #[derive(Clone, Default)]
-pub struct ProjectSamples(Option<Arc<Mutex<ProjectArchive>>>);
+pub struct ProjectSamples {
+    archive: Option<SharedArchive>,
+    saved_wavs: HashMap<PathBuf, BundledWav>,
+}
+
+fn read_archived_wav<T>(
+    archive: &SharedArchive,
+    asset: u64,
+    read: impl FnOnce(&mut dyn Read) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut archive = archive
+        .lock()
+        .map_err(|_| "Project audio is unavailable.")?;
+    let name = sample_name(asset);
+    let mut entry = archive.by_name(&name).map_err(|e| format!("{name}: {e}"))?;
+    read(&mut entry)
+}
 
 impl ProjectSamples {
+    pub fn remember_save(&mut self, saved: SavedProject) -> PathBuf {
+        self.saved_wavs.extend(saved.imported_wavs);
+        saved.path
+    }
+
     pub fn read_wav<T>(
         &self,
         track: &Track,
         read: impl FnOnce(&mut dyn Read) -> Result<T, String>,
     ) -> Result<T, String> {
         if let Some(asset) = track.sample_asset {
-            let archive = self.0.as_ref().ok_or("Project audio is unavailable.")?;
-            let mut archive = archive
-                .lock()
-                .map_err(|_| "Project audio is unavailable.")?;
-            let name = sample_name(asset);
-            let mut entry = archive.by_name(&name).map_err(|e| format!("{name}: {e}"))?;
-            read(&mut entry)
-        } else {
-            let path = track
-                .sample_path
+            let archive = self
+                .archive
                 .as_ref()
-                .ok_or("Missing audio track source.")?;
-            let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            read(&mut BufReader::new(file)).map_err(|e| format!("{}: {e}", path.display()))
+                .ok_or("Project audio is unavailable.")?;
+            return read_archived_wav(archive, asset, read);
+        }
+        let path = track
+            .sample_path
+            .as_ref()
+            .ok_or("Missing audio track source.")?;
+        match File::open(path) {
+            Ok(file) => {
+                read(&mut BufReader::new(file)).map_err(|e| format!("{}: {e}", path.display()))
+            }
+            Err(err) => {
+                if let Some(wav) = self.saved_wavs.get(path) {
+                    return read_archived_wav(&wav.archive, wav.asset, read);
+                }
+                Err(format!("{}: {err}", path.display()))
+            }
         }
     }
 }
@@ -260,7 +299,7 @@ fn write_archive(
     mut session: Session,
     attachment: Option<&Attachment>,
     samples: &ProjectSamples,
-) -> Result<(), String> {
+) -> Result<HashMap<PathBuf, u64>, String> {
     let mut zip = ZipWriter::new(BufWriter::new(file));
     let mut assets = HashMap::new();
     for track in session
@@ -316,7 +355,11 @@ fn write_archive(
     let mut file = zip.finish().map_err(|e| e.to_string())?;
     file.flush()
         .and_then(|()| file.get_ref().sync_all())
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok(assets
+        .into_iter()
+        .filter_map(|((path, _), asset)| path.map(|path| (path, asset)))
+        .collect())
 }
 
 pub fn save(
@@ -324,7 +367,7 @@ pub fn save(
     session: Session,
     attachment: Option<&Attachment>,
     samples: &ProjectSamples,
-) -> Result<PathBuf, String> {
+) -> Result<SavedProject, String> {
     session.validate()?;
     if path.file_name().is_none() {
         return Err("Choose a project file path.".into());
@@ -342,17 +385,37 @@ pub fn save(
         .create_new(true)
         .open(&draft)
         .map_err(|e| format!("{}: {e}", destination.display()))?;
-    let result = write_archive(file, session, attachment, samples).and_then(|()| {
+    let result = (|| {
+        let sources = write_archive(file, session, attachment, samples)?;
+        let mut imported_wavs = HashMap::new();
+        if !sources.is_empty() {
+            let file = File::open(&draft).map_err(|e| e.to_string())?;
+            let archive = ZipArchive::new(BufReader::new(file)).map_err(|e| e.to_string())?;
+            let archive = Arc::new(Mutex::new(archive));
+            imported_wavs.extend(sources.into_iter().map(|(path, asset)| {
+                (
+                    path,
+                    BundledWav {
+                        archive: archive.clone(),
+                        asset,
+                    },
+                )
+            }));
+        }
         if destination == path {
             fs::rename(&draft, &destination)
         } else {
             // Converting an older path must never replace another portable project silently.
             fs::hard_link(&draft, &destination)
         }
-        .map_err(|e| format!("{}: {e}", destination.display()))
-    });
+        .map_err(|e| format!("{}: {e}", destination.display()))?;
+        Ok(SavedProject {
+            path: destination,
+            imported_wavs,
+        })
+    })();
     let _ = fs::remove_file(&draft);
-    result.map(|()| destination)
+    result
 }
 
 fn read_clip(
@@ -452,7 +515,10 @@ fn load_archive(reader: BufReader<File>, output_rate: u32) -> Result<Project, St
     Ok(Project {
         session: manifest.session,
         attachment,
-        samples: ProjectSamples(has_imported_audio.then(|| Arc::new(Mutex::new(zip)))),
+        samples: ProjectSamples {
+            archive: has_imported_audio.then(|| Arc::new(Mutex::new(zip))),
+            ..ProjectSamples::default()
+        },
     })
 }
 
@@ -642,6 +708,7 @@ mod tests {
             &opened.samples,
         )
         .unwrap();
+        let portable = portable.path;
         assert_eq!(portable, scratch.0.join("song.cadence"));
         assert_eq!(fs::read(&path).unwrap(), original);
         let contents = fs::read(&portable).unwrap();
@@ -729,5 +796,40 @@ mod tests {
             .contains("Current project changed while opening"));
         assert_eq!(studio.s.master, 0.5);
         assert_eq!(studio.attachment.as_ref().unwrap().stems[1].gain, 0.625);
+    }
+
+    #[test]
+    fn the_open_session_keeps_bundled_wavs_and_opens_queued_projects() {
+        let scratch = TestFolder::new();
+        let source = scratch.0.join("track.wav");
+        let clip = ClipAudio::new(vec![0.25; 512], 8000).unwrap();
+        media::write_wav(&clip, &source).unwrap();
+        let mut studio = Studio::with_device(AudioDevice::simulated());
+        let track = studio.s.import_wav(source.clone(), 0).unwrap();
+        let path = scratch.0.join("song.cadence");
+        studio.save_project(path.clone());
+        studio.s.track_mut(track).unwrap().gain = 0.5;
+        wait_for_file_operation(&mut studio);
+        let expected = audio::render_tracks(&studio.s, 8000, &studio.project_samples).unwrap();
+        fs::remove_file(source).unwrap();
+        assert_eq!(
+            audio::render_tracks(&studio.s, 8000, &studio.project_samples).unwrap(),
+            expected
+        );
+
+        let other_path = scratch.0.join("other.cadence");
+        let mut other = Session::default();
+        other.title = "Queued project".into();
+        save(&other_path, other, None, &ProjectSamples::default()).unwrap();
+        studio.save_project(path.clone());
+        studio.open_project(other_path);
+        assert!(studio.queued_project_open.is_some());
+        wait_for_file_operation(&mut studio);
+        assert_eq!(studio.s.title, "Queued project");
+        let resaved = load(&path, 8000).unwrap();
+        assert_eq!(
+            audio::render_tracks(&resaved.session, 8000, &resaved.samples).unwrap(),
+            expected
+        );
     }
 }
