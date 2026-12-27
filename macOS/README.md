@@ -1,0 +1,64 @@
+# Cadence
+
+Cadence is the full macOS music workstation in this repository. License and source notices are in [NOTICE](NOTICE). Cadence adds the AI Producer sidebar and workstation controls to the native music-production workflow.
+
+## What is included
+
+The app provides the arrange window, piano roll, real-time mixer, recording and takes, Audio Unit instruments and effects, loop and sound libraries, Flex and Smart Tempo editing, bounces, project templates, an MCP server, and local four-stem separation. The AI Producer is open by default at the right edge. It can inspect the selection and workspace, create and edit tracks and regions, control playback and panels, operate mixer and effects, work with markers and sections, start supported file operations, run local stem separation, mute vocals, set clip gain and fades, and perform supported editor and transport actions. All app edits use the same undo system as the interface.
+
+The assistant's Tool menu is also a visible list of the tools it can call. Some actions still deliberately show a standard macOS file chooser or require hardware permissions, such as choosing a source recording or microphone.
+
+## Models in the AI Producer
+
+Choose the provider button in the chat composer. Selecting a provider sends nothing. Sending an instruction shares the instruction and compact project metadata, such as track names, selection, tempo, and arrangement. It does not upload audio files, stems, source paths, or the private key file.
+
+| Provider | Connection |
+| --- | --- |
+| Apple Intelligence | On-device on a supported Mac. Changes run immediately through the app's tools. |
+| Qwen | Your local OpenAI-compatible server at `http://127.0.0.1:8080/v1/chat/completions`. The default model is `Qwen3.5-9B-Abliterated-Q6_K`. No API key. |
+| ChatGPT | The installed Codex CLI, signed in with your ChatGPT subscription. Cadence asks it for a structured proposal using a restricted, temporary read-only process. It uses no OpenAI API key and does not silently fall back to API billing. |
+| OpenRouter | Uses the saved OpenRouter key. The default model is `deepseek/deepseek-v4.1-flash-1214`. OpenRouter usage and pricing apply. |
+| OpenAI | Uses an OpenAI API key and the Responses API. API usage and pricing apply. |
+| Grok | Uses an xAI API key and the Responses API. API usage and pricing apply. |
+
+Qwen, ChatGPT, OpenRouter, OpenAI, and Grok return a proposed set of tool calls for review. Use **Apply** to make those changes. Direct chat shortcuts such as “Show mixer,” “Mute vocals,” “Split into stems and mute vocals,” “Play,” and “Undo” stay local and work without a model request.
+
+## Local API keys
+
+Cadence does not use Keychain. It reads its own private key files from `~/Library/Application Support/Cadence Studio/Private/`, such as `openrouter.key`. Each file is regular, owned by your macOS account, and mode `0600`. The directory is mode `0700`. Keys are never written into project packages, app resources, preferences, source control, prompts, or logs.
+
+These are plaintext files readable by processes running as your macOS account. Protect your account and do not copy that directory into a project, backup shared with others, or a Git repository. You can replace a provider key in the Producer settings. Cadence writes it into this private directory.
+
+## Projects and formats
+
+New projects use the `.cadencestudio` macOS document package. The Rust edition's `.cadence` archive is a separate format and remains usable in the Rust app. A project package contains the project data and imported audio, so do not put API keys inside it.
+
+## Build
+
+Open [Cadence.xcodeproj](Cadence.xcodeproj) in Xcode 27.3 or later, select the **Cadence** scheme, and run it for **My Mac**. The product is named **Cadence.app** and has bundle identifier `com.defendresolutions.cadence.native`. A command-line build from this directory is:
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+zsh Scripts/fetch-stem-model.sh
+xcodebuild -project Cadence.xcodeproj -scheme Cadence -configuration Release \
+  -derivedDataPath ./DerivedData -destination 'platform=macOS,arch=arm64' \
+  CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= build
+zsh Scripts/sign-local-build.sh "./DerivedData/Build/Products/Release/Cadence.app"
+```
+
+The last step is only for ad-hoc builds without a developer Team ID. It allows the host and its Audio Unit to load the locally signed frameworks, keeps the hardened runtime and removes the debugging entitlement. Use normal signing with your development team for a distributable app and omit this step.
+
+The app target is a hardened standard macOS app and runs outside the App Sandbox so it can start the already-installed Codex CLI for the ChatGPT provider. The Audio Unit extension targets remain sandboxed. Do not distribute the app or a modified copy without following GPLv3, including its source-availability requirements.
+
+## Tests
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+zsh Scripts/fetch-stem-model.sh
+xcodebuild -project Cadence.xcodeproj -scheme Cadence -configuration Debug \
+  -destination 'platform=macOS,arch=arm64' \
+  CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
+  -only-testing:CadenceTests/CadenceProducerTests test
+```
+
+The test suite uses synthetic projects and mock provider responses. It does not send paid provider requests or use your private keys.

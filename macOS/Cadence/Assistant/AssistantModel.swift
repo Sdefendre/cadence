@@ -1,0 +1,345 @@
+//
+//  AssistantModel.swift
+//  Cadence
+//
+
+import Foundation
+import FoundationModels
+import CadenceCore
+
+/// Cadence's Producer uses the local model by default. Optional external providers return
+/// proposals to review against the original project and selection.
+///
+/// The model's context is small (about 4,096 tokens), so each request is answered in two
+/// steps: a tiny request sorts it into an `AgentArea`, then a fresh session answers it with
+/// that area's tools, a short guide and a summary of the song.
+@MainActor
+@Observable
+final class AssistantModel {
+  struct Message: Identifiable, Equatable {
+    enum Role { case person, assistant, problem }
+    let id = UUID()
+    var role: Role
+    var text: String
+    /// The tools it used, by title: "Set Tempo", "Add Notes"…
+    var actions: [String] = []
+  }
+
+  var messages: [Message] = []
+  var draft = ""
+  private(set) var isResponding = false
+  /// The tool running now, to show while it works.
+  private(set) var currentAction: String?
+  @ObservationIgnored private var task: Task<Void, Never>?
+  @ObservationIgnored private var actions: [String] = []
+
+  /// Why the assistant can't be used on this Mac now, or `nil` when it can.
+  var unavailableReason: String? {
+    Self.explanation(of: SystemLanguageModel.default.availability)
+  }
+
+  static func explanation(of availability: SystemLanguageModel.Availability) -> String? {
+    switch availability {
+    case .available: nil
+    case .unavailable(.appleIntelligenceNotEnabled):
+      "Turn on Apple Intelligence in System Settings › Apple Intelligence & Siri to use the Assistant."
+    case .unavailable(.deviceNotEligible):
+      "The Assistant needs a Mac that supports Apple Intelligence."
+    case .unavailable(.modelNotReady):
+      "Apple Intelligence is still getting ready on this Mac (it downloads its model in the background). Try again in a while."
+    case .unavailable:
+      "Apple Intelligence isn’t available on this Mac right now."
+    }
+  }
+
+  var provider: ProducerProvider = .apple
+  var discovered: [ProducerProvider: [String]] = [:]
+  var models: [ProducerProvider: String] = [:]
+  var keys: [ProducerProvider: String] = [:]
+  var modelName: String {
+    get { models[provider] ?? provider.defaultModel }
+    set { models[provider] = newValue }
+  }
+  var apiKey: String {
+    get { keys[provider] ?? "" }
+    set { keys[provider] = newValue }
+  }
+  var connection: ProducerConnection {
+    let token = keys[provider] ?? provider.keyVariable.flatMap { ProcessInfo.processInfo.environment[$0] } ?? ""
+    return ProducerConnection(provider: provider, model: modelName.trimmingCharacters(in: .whitespacesAndNewlines),
+                              key: token.trimmingCharacters(in: .whitespacesAndNewlines))
+  }
+
+  struct Snapshot: Equatable {
+    let project: Project
+    let workspace: AgentValue
+    init(_ window: ProjectWindowModel) {
+      project = window.project
+      workspace = window.workspaceState
+    }
+  }
+  struct Proposal {
+    let snapshot: Snapshot
+    let commands: [ProducerCommand]
+  }
+  var pending: Proposal?
+  @ObservationIgnored private var expected: Snapshot?
+
+  func send(in window: ProjectWindowModel) {
+    let request = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !request.isEmpty, !isResponding, pending == nil else { return }
+    let earlier = lastExchange
+    let connection = connection
+    draft = ""
+    messages.append(Message(role: .person, text: request))
+    run(in: window) { producer, window in
+      if let command = try ProducerCommand.parse(request, in: window) {
+        return try await producer.execute(command, in: window)
+      }
+      if connection.provider == .apple {
+        if let reason = producer.unavailableReason { throw AgentError.notPossible(reason) }
+        return try await producer.respond(to: request, earlier: earlier, in: window)
+      }
+      let snapshot = Snapshot(window)
+      let song = try await AgentToolbox.call("get_song", arguments: [:], in: window, pitchNaming: AppSettings.agentPitchNaming)
+      let response = try await connection.configured().propose(request: request, song: song)
+      try Task.checkCancellation()
+      guard !response.commands.isEmpty else { return response.reply }
+      guard snapshot == Snapshot(window) else { throw Self.stale }
+      producer.pending = Proposal(snapshot: snapshot, commands: response.commands)
+      return response.reply.isEmpty ? "Review the proposal before applying." : response.reply
+    }
+  }
+
+  func apply(in window: ProjectWindowModel) {
+    guard let proposal = pending, !isResponding else { return }
+    pending = nil
+    run(in: window) { producer, window in
+      guard proposal.snapshot == Snapshot(window) else { throw Self.stale }
+      var replies: [String] = []
+      for command in proposal.commands {
+        replies.append(try await producer.execute(command, in: window))
+      }
+      return replies.joined(separator: "\n")
+    }
+  }
+
+  private static let stale = AgentError.notPossible("The project or selection changed. Ask again to use the current version.")
+
+  private func run(in window: ProjectWindowModel,
+                   work: @escaping @MainActor (AssistantModel, ProjectWindowModel) async throws -> String) {
+    isResponding = true
+    actions = []
+    calls = [:]
+    lastFailure = nil
+    expected = Snapshot(window)
+    task = Task { [weak self, weak window] in
+      guard let self else { return }
+      defer {
+        isResponding = false
+        currentAction = nil
+        expected = nil
+        task = nil
+      }
+      do {
+        guard let window else { return }
+        let reply = try await work(self, window)
+        try Task.checkCancellation()
+        if let lastFailure {
+          messages.append(Message(role: .problem, text: lastFailure, actions: actions))
+        } else {
+          messages.append(Message(role: .assistant, text: reply, actions: actions))
+        }
+      } catch {
+        let text: String
+        if Task.isCancelled || error is CancellationError { text = "Stopped." }
+        else if error is AgentError || error is EditError || provider != .apple { text = error.localizedDescription }
+        else { text = Self.describe(error) }
+        messages.append(Message(role: .problem, text: text, actions: actions))
+      }
+    }
+  }
+
+  private func execute(_ command: ProducerCommand, in window: ProjectWindowModel) async throws -> String {
+    try Task.checkCancellation()
+    guard expected == Snapshot(window) else { throw Self.stale }
+    currentAction = command.title
+    defer { currentAction = nil }
+    let value = try await AgentToolbox.call(command.name, arguments: command.arguments, in: window,
+                                           pitchNaming: AppSettings.agentPitchNaming)
+    expected = Snapshot(window)
+    actions.append(command.title)
+    if let reply = command.reply { return reply }
+    if let undone = value["undid"]?.stringValue { return "Undid \(undone)." }
+    if let redone = value["redid"]?.stringValue { return "Redid \(redone)." }
+    return Self.shortened(value.jsonString, to: 2000)
+  }
+
+  func stop() { task?.cancel() }
+
+  func clear() {
+    guard !isResponding else { return }
+    pending = nil
+    messages = []
+    draft = ""
+  }
+
+  // MARK: Answering
+
+  /// The same answer each time, which also keeps the small model from wandering.
+  static let options = GenerationOptions(sampling: .greedy)
+
+  /// Most tool calls one request may make: the small model sometimes repeats itself.
+  static let maximumToolCalls = 12
+
+  private func respond(to request: String, earlier: String?, in window: ProjectWindowModel) async throws -> String {
+    let names = try await Self.toolNames(for: request, earlier: earlier)
+    try Task.checkCancellation()
+    let tools: [any Tool] = try names.compactMap(AgentToolbox.tool(named:)).map { tool in
+      try AgentToolAdapter(tool) { [weak self, weak window] name, arguments in
+        guard let self, let window else { return "The song's window has closed." }
+        return try await self.call(name, arguments: arguments, in: window)
+      }
+    }
+    let readsOnly = names.allSatisfy { AgentToolbox.tool(named: $0)?.isReadOnly == true }
+    do {
+      let session = LanguageModelSession(
+        tools: tools, instructions: await instructions(in: window, summaryLength: 1_200, earlier: earlier))
+      let reply = try await session.respond(to: request, options: Self.options).content
+      guard calls.isEmpty, !readsOnly else { return reply }
+      // It answered without doing anything: once more, made to use its tools. A repeated call
+      // ends that.
+      isRequiringTools = true
+      defer { isRequiringTools = false }
+      let required = LanguageModelSession(tools: tools, instructions: await instructions(in: window, summaryLength: 1_200, earlier: nil))
+      do {
+        var options = Self.options
+        options.toolCallingMode = .required
+        return try await required.respond(to: request, options: options).content
+      } catch let error as LanguageModelSession.ToolCallError where error.underlyingError is Finished {
+        return actions.isEmpty ? "I couldn’t do that." : "Done: \(actions.joined(separator: ", "))."
+      }
+    } catch where Self.isContextOverflow(error) && calls.isEmpty {
+      // Too much for the context before anything changed: again, with less of the song and
+      // nothing from before.
+      let session = LanguageModelSession(tools: tools, instructions: await instructions(in: window, summaryLength: 300, earlier: nil))
+      return try await session.respond(to: request, options: Self.options).content
+    }
+  }
+
+  /// Ends a request whose model must call tools.
+  private struct Finished: Error {}
+  @ObservationIgnored private var isRequiringTools = false
+
+  /// The tools a request needs, one to three of them, chosen by a small first request that
+  /// sees only their names and first sentences.
+  static func toolNames(for request: String, earlier: String?) async throws -> [String] {
+    let names = pickableToolNames
+    let schema = try GenerationSchema(
+      root: DynamicGenerationSchema(
+        arrayOf: DynamicGenerationSchema(name: "Tool", description: "A tool's name.", anyOf: names), minimumElements: 1,
+        maximumElements: 3),
+      dependencies: [])
+    let session = LanguageModelSession(instructions: pickerInstructions)
+    var prompt = request
+    if let earlier { prompt = "(Earlier: \(earlier))\n\(request)" }
+    // The schema only lists the names, which the instructions already have.
+    let response = try await session.respond(
+      to: prompt, schema: schema, includeSchemaInPrompt: false, options: options)
+    let chosen = (try? JSONDecoder().decode([String].self, from: Data(response.content.jsonString.utf8))) ?? []
+    var unique: [String] = []
+    for name in chosen where names.contains(name) && !unique.contains(name) { unique.append(name) }
+    return unique
+  }
+
+  /// Keep the picker in sync with the exact tools exposed to external agents.
+  static let pickableToolNames = AgentToolbox.tools.map(\.name)
+
+  /// The tools by name and title, which is all the picker needs.
+  static let pickerInstructions: String = {
+    let tools = pickableToolNames.compactMap(AgentToolbox.tool(named:)).map { "\($0.name) (\($0.title))" }
+    return """
+      Choose the fewest tools (one to three) a music app's assistant needs to do the person's \
+      request. It already knows the song's tracks, sections and tempo. Prefer one tool that does \
+      the whole job: add_drummer, add_session_player and add_loop make their own tracks.
+      Use studio_action for recording, importing, exporting, Flex, zoom and editing tools. Use set_panel for the mixer or editors.
+      Tools: \(tools.joined(separator: ", ")).
+      """
+  }()
+
+  /// The short guide and what's in the song now, cut to `summaryLength` characters.
+  private func instructions(in window: ProjectWindowModel, summaryLength: Int, earlier: String?) async -> String {
+    let summary = try? await AgentToolbox.call("get_song", arguments: [:], in: window, pitchNaming: AppSettings.agentPitchNaming)
+    let tracks = window.project.tracks.enumerated().map { index, track in
+      "\(index + 1) \(track.name)" + (track.channel.isMuted ? " (muted)" : "") + (track.channel.isSoloed ? " (solo)" : "")
+    }.joined(separator: ", ")
+    let song = "Selection: \(window.workspaceState.jsonString). Tracks: \(tracks). "
+      + "Tempo: \(summary?["tempo"]?.jsonString ?? "?"). Sections: \(summary?["sections"]?.jsonString ?? "[]")."
+    return AgentToolbox.compactInstructions(pitchNaming: AppSettings.agentPitchNaming)
+      + "\n\nThe song now (what get_song shows): " + Self.shortened(song, to: summaryLength)
+      + (earlier.map { "\n\nBefore this request, \($0)." } ?? "")
+  }
+
+  /// This request's tool calls, by name and arguments, with what they returned.
+  @ObservationIgnored private var calls: [String: String] = [:]
+  /// Why this request's last failed call failed.
+  @ObservationIgnored private var lastFailure: String?
+
+  /// Runs one of the model's tool calls on the window, as an MCP agent's would run.
+  private func call(_ name: String, arguments: [String: AgentValue], in window: ProjectWindowModel) async throws -> String {
+    try Task.checkCancellation()
+    let key = name + AgentValue.object(arguments).jsonString
+    if calls[key] != nil, isRequiringTools { throw Finished() }
+    if let earlier = calls[key] { return "You already did that, and it returned: \(earlier) Now answer the person." }
+    guard calls.count < Self.maximumToolCalls else {
+      if isRequiringTools { throw Finished() }
+      return "That's enough tool calls for one request. Answer the person now."
+    }
+    let result: String
+    do {
+      result = Self.shortened(try await execute(ProducerCommand(name: name, arguments: arguments), in: window), to: 800)
+      lastFailure = nil
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      lastFailure = error.localizedDescription
+      result = "That didn't work: \(error.localizedDescription)"
+    }
+    calls[key] = result
+    return result
+  }
+
+  static func isContextOverflow(_ error: any Error) -> Bool {
+    if let error = error as? LanguageModelError, case .contextSizeExceeded = error { return true }
+    if let error = error as? LanguageModelSession.GenerationError, case .exceededContextWindowSize = error { return true }
+    if let error = error as? LanguageModelSession.ToolCallError { return isContextOverflow(error.underlyingError) }
+    // The on-device model also reports it with a private error type.
+    return String(describing: error).contains("maximum allowed")
+  }
+
+  /// The last request and reply, so "make it louder" knows what "it" is.
+  private var lastExchange: String? {
+    guard let reply = messages.last, reply.role == .assistant,
+      let request = messages.dropLast().last, request.role == .person
+    else { return nil }
+    return Self.shortened("the person asked “\(request.text)”; you replied “\(reply.text)”", to: 400)
+  }
+
+  static func shortened(_ text: String, to length: Int) -> String {
+    text.count <= length ? text : String(text.prefix(length)) + "…"
+  }
+
+  static func describe(_ error: any Error) -> String {
+    if isContextOverflow(error) {
+      return "That was too much for the on-device model at once. Try asking for one thing at a time."
+    }
+    if let explanation = explanation(of: SystemLanguageModel.default.availability) { return explanation }
+    return "The assistant couldn’t answer: \(error.localizedDescription)"
+  }
+}
+
+extension ProjectWindowModel {
+  func toggleAssistant() {
+    isAssistantVisible.toggle()
+  }
+}

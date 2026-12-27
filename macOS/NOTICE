@@ -1,0 +1,17 @@
+Cadence 0.4.0
+Modified 2026-12-26 for Cadence.
+
+The native workstation is based on the work of John Forde and contributors.
+Original source https://github.com/fordee/Ongaku
+Release v1.3.4, commit 26e520476ac840b7b02f12c8b421b96aa0645c98
+
+The native edition is distributed under the GNU General Public License version 3.
+See LICENSE for the full terms and disclaimer of warranty.
+
+Modifications include the application identity, workspace and editing commands,
+the AI Producer interface, provider integrations and local credential storage,
+stem separation controls, documentation and tests. The original project type
+and serialized keys remain supported for compatibility.
+
+The HTDemucs model is fetched separately. Its terms are included in
+Cadence/StemModel/Demucs-LICENSE.txt.

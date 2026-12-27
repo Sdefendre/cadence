@@ -1,6 +1,11 @@
-# Cadence Studio — Rust edition
+# Cadence
 
-A native AI-assisted pattern and audio arrangement studio. This is a clean Rust successor to the earlier Blood prototype. The original prototype is unchanged.
+Cadence has two local macOS editions in this repository.
+
+- [Native Cadence](macOS/README.md) is the full Swift macOS workstation. It has the Logic-style arrange window, recording, mixer, stem separation, Audio Units, and the AI Producer sidebar.
+- The Rust edition below is the earlier lightweight pattern and audio arrangement studio. The original Blood prototype is unchanged.
+
+## Rust edition
 
 ## Run on macOS
 
@@ -21,7 +26,7 @@ A standalone executable is under target/debug/cadence. The app uses native egui 
 - Project Files: save or open projects, import user-provided mono or stereo WAV audio as an audio track at the selected bar, export 44.1 kHz stereo PCM WAV. A .cadence file contains the tracks, imported WAVs, stems, and mix settings. Move or share that single file. Older .cadence.json projects can still be opened with their .audio folders and saved as a new .cadence file. Imported samples are not sent to AI services. Use + Attach audio to separate a local MP3 or WAV. There is no reconstruction-from-song-title feature.
 - AI Producer: select a provider and model, type an instruction, review the validated tool-call proposal, then Apply. The AI can add/remove/rename tracks, edit/copy/clear individual clips and notes, edit mixer, tempo, key, swing, master and length, or control play/stop, loop and seek. All session edits are transactional and undoable. If the session changes while the AI is working, the stale proposal cannot overwrite it.
 
-## Model support
+## Rust model support
 
 | Provider | Setup / route |
 |---|---|
@@ -33,7 +38,7 @@ A standalone executable is under target/debug/cadence. The app uses native egui 
 
 Credentials stay segregated by provider in memory, provider-specific environment variables, or the app’s dedicated macOS Keychain items; never saved into sessions. Selecting a remote provider does not send any requests by itself. Refresh model list uses the provider metadata endpoint; Ask sends the prompt and symbolic session metadata and neutral local playback state, not audio files or local source paths. No automatic paid fallback. Subscription authentication requires the provider's supported integration and is not represented as working if unavailable.
 
-## Tests and limitations
+## Rust tests and limitations
 
 ```sh
 cargo test --locked
