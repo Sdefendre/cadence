@@ -1,17 +1,24 @@
 use crate::{
     media::{self, ClipAudio, Lane},
-    session::Session,
+    session::{Instrument, Session, Track},
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     fs::{self, File, OpenOptions},
+    io::{self, BufRead, BufReader, BufWriter, Read, Write},
     path::{Component, Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::{SystemTime, UNIX_EPOCH},
 };
+use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
+
+const VERSION: u32 = 1;
+const MANIFEST: &str = "project.json";
+const ORIGINAL: &str = "audio/original.f32";
 
 #[derive(Clone)]
 pub struct Attachment {
@@ -19,7 +26,6 @@ pub struct Attachment {
     pub source: ClipAudio,
     pub stems: Vec<Lane>,
     pub source_mix: bool,
-    saved: Option<SavedAudio>,
 }
 
 impl Attachment {
@@ -29,13 +35,11 @@ impl Attachment {
             source,
             stems: vec![],
             source_mix: false,
-            saved: None,
         }
     }
 
     pub fn replace_stems(&mut self, stems: Vec<Lane>) {
         self.stems = stems;
-        self.saved = None;
     }
 
     pub fn using_original(&self) -> bool {
@@ -49,39 +53,76 @@ impl Attachment {
             self.stems.clone()
         }
     }
+}
 
-    pub fn remember_saved_audio(&mut self, saved: Self) {
-        if Arc::ptr_eq(&self.source.samples, &saved.source.samples)
-            && self.stems.len() == saved.stems.len()
-            && self
-                .stems
-                .iter()
-                .zip(&saved.stems)
-                .all(|(a, b)| Arc::ptr_eq(&a.audio.samples, &b.audio.samples))
-        {
-            self.saved = saved.saved;
+type ProjectArchive = ZipArchive<BufReader<File>>;
+
+#[derive(Clone, Default)]
+pub struct ProjectSamples(Option<Arc<Mutex<ProjectArchive>>>);
+
+impl ProjectSamples {
+    pub fn read_wav<T>(
+        &self,
+        track: &Track,
+        read: impl FnOnce(&mut dyn Read) -> Result<T, String>,
+    ) -> Result<T, String> {
+        if let Some(asset) = track.sample_asset {
+            let archive = self.0.as_ref().ok_or("Project audio is unavailable.")?;
+            let mut archive = archive
+                .lock()
+                .map_err(|_| "Project audio is unavailable.")?;
+            let name = sample_name(asset);
+            let mut entry = archive.by_name(&name).map_err(|e| format!("{name}: {e}"))?;
+            read(&mut entry)
+        } else {
+            let path = track
+                .sample_path
+                .as_ref()
+                .ok_or("Missing audio track source.")?;
+            let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            read(&mut BufReader::new(file)).map_err(|e| format!("{}: {e}", path.display()))
         }
     }
 }
 
-#[derive(Clone)]
-struct SavedAudio {
-    project: PathBuf,
-    directory: PathBuf,
+pub struct Project {
+    pub session: Session,
+    pub attachment: Option<Attachment>,
+    pub samples: ProjectSamples,
 }
 
 #[derive(Serialize, Deserialize)]
-struct ProjectDocument {
+struct Manifest {
+    version: u32,
+    session: Session,
+    attachment: Option<EmbeddedAudio>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct EmbeddedAudio {
+    #[serde(flatten)]
+    mix: SavedMix,
+    rate: u32,
+    frames: usize,
+}
+
+#[derive(Deserialize)]
+struct LegacyProject {
     #[serde(flatten)]
     session: Session,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    attached_audio: Option<AudioDocument>,
+    attached_audio: Option<SidecarAudio>,
+}
+
+#[derive(Deserialize)]
+struct SidecarAudio {
+    #[serde(flatten)]
+    mix: SavedMix,
+    directory: PathBuf,
 }
 
 #[derive(Serialize, Deserialize)]
-struct AudioDocument {
+struct SavedMix {
     name: String,
-    directory: PathBuf,
     source_mix: bool,
     stems: Vec<StemSettings>,
 }
@@ -94,106 +135,12 @@ struct StemSettings {
     solo: bool,
 }
 
-fn unique_suffix() -> String {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let clock = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
-    format!("{}-{}-{sequence}", clock.as_nanos(), std::process::id())
-}
-
-fn project_path(path: &Path) -> Result<PathBuf, String> {
-    let name = path.file_name().ok_or("Choose a project file path.")?;
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    Ok(parent
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", parent.display()))?
-        .join(name))
-}
-
-fn stem_file(index: usize) -> String {
-    format!("stem-{}.wav", index + 1)
-}
-
-fn write_audio(project: &Path, attachment: &Attachment) -> Result<PathBuf, String> {
-    let parent = project.parent().unwrap();
-    let mut folder = project.file_name().unwrap().to_os_string();
-    folder.push(".audio");
-    let directory = PathBuf::from(folder).join(unique_suffix());
-    let location = parent.join(&directory);
-    fs::create_dir_all(location.parent().unwrap()).map_err(|e| e.to_string())?;
-    fs::create_dir(&location).map_err(|e| e.to_string())?;
-    let write = |audio: &ClipAudio, name: &str| -> Result<(), String> {
-        let path = location.join(name);
-        media::write_wav(audio, &path)?;
-        File::open(&path)
-            .and_then(|file| file.sync_all())
-            .map_err(|e| format!("{}: {e}", path.display()))
-    };
-    let result = (|| {
-        write(&attachment.source, "original.wav")?;
-        for (i, stem) in attachment.stems.iter().enumerate() {
-            write(&stem.audio, &stem_file(i))?;
-        }
-        Ok(directory)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_dir_all(&location);
-    }
-    result
-}
-
-fn write_document(project: &Path, document: &ProjectDocument) -> Result<(), String> {
-    let draft = project.with_file_name(format!(".cadence-save-{}.tmp", unique_suffix()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&draft)
-        .map_err(|e| e.to_string())?;
-    let result = (|| {
-        serde_json::to_writer_pretty(&mut file, document).map_err(|e| e.to_string())?;
-        file.sync_all().map_err(|e| e.to_string())?;
-        drop(file);
-        fs::rename(&draft, project).map_err(|e| e.to_string())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&draft);
-    }
-    result
-}
-
-pub fn save(
-    path: &Path,
-    session: Session,
-    attachment: Option<&mut Attachment>,
-) -> Result<(), String> {
-    session.validate()?;
-    let project = project_path(path)?;
-    let parent = project.parent().unwrap();
-    let mut new_audio = None;
-    let attached_audio = if let Some(a) = attachment.as_ref() {
-        let reused = a.saved.as_ref().filter(|saved| {
-            let location = parent.join(&saved.directory);
-            saved.project == project
-                && location.join("original.wav").is_file()
-                && (0..a.stems.len()).all(|i| location.join(stem_file(i)).is_file())
-        });
-        let directory = if let Some(saved) = reused {
-            saved.directory.clone()
-        } else {
-            let directory = write_audio(&project, a)?;
-            new_audio = Some(directory.clone());
-            directory
-        };
-        Some(AudioDocument {
-            name: a.name.clone(),
-            directory,
-            source_mix: a.source_mix,
-            stems: a
+impl SavedMix {
+    fn from_attachment(audio: &Attachment) -> Self {
+        Self {
+            name: audio.name.clone(),
+            source_mix: audio.source_mix,
+            stems: audio
                 .stems
                 .iter()
                 .map(|stem| StemSettings {
@@ -203,90 +150,355 @@ pub fn save(
                     solo: stem.solo,
                 })
                 .collect(),
-        })
-    } else {
-        None
-    };
-    let document = ProjectDocument {
-        session,
-        attached_audio,
-    };
-    if let Err(error) = write_document(&project, &document) {
-        if let Some(directory) = new_audio {
-            let _ = fs::remove_dir_all(parent.join(directory));
         }
-        return Err(error);
     }
-    if let (Some(a), Some(audio)) = (attachment, document.attached_audio) {
-        a.saved = Some(SavedAudio {
-            project,
-            directory: audio.directory,
-        });
+
+    fn validate(&self) -> Result<(), String> {
+        if self.stems.len() > 6
+            || self
+                .stems
+                .iter()
+                .any(|stem| !(0.0..=1.5).contains(&stem.gain))
+        {
+            return Err("Invalid saved stem settings.".into());
+        }
+        Ok(())
+    }
+
+    fn restore(
+        self,
+        source: ClipAudio,
+        mut read_stem: impl FnMut(usize) -> Result<ClipAudio, String>,
+    ) -> Result<Attachment, String> {
+        let mut attachment = Attachment::new(self.name, source);
+        attachment.source_mix = self.source_mix;
+        for (index, settings) in self.stems.into_iter().enumerate() {
+            let audio = read_stem(index)?;
+            if audio.frames() != attachment.source.frames() {
+                return Err(format!(
+                    "Saved stem {} has the wrong length.",
+                    settings.name
+                ));
+            }
+            attachment.stems.push(Lane {
+                name: settings.name,
+                audio,
+                gain: settings.gain,
+                mute: settings.mute,
+                solo: settings.solo,
+            });
+        }
+        Ok(attachment)
+    }
+}
+
+fn unique_suffix() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let clock = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{}-{sequence}", clock.as_nanos(), std::process::id())
+}
+
+fn portable_path(path: &Path) -> PathBuf {
+    if path.to_string_lossy().ends_with(".cadence.json") {
+        path.with_extension("")
+    } else {
+        path.with_extension("cadence")
+    }
+}
+
+fn stem_name(index: usize) -> String {
+    format!("audio/stem-{}.f32", index + 1)
+}
+
+fn sample_name(asset: u64) -> String {
+    format!("tracks/{asset}.wav")
+}
+
+fn entry_options() -> SimpleFileOptions {
+    SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored)
+        .large_file(true)
+}
+
+fn write_clip<W: Write + io::Seek>(
+    zip: &mut ZipWriter<W>,
+    name: &str,
+    clip: &ClipAudio,
+) -> Result<(), String> {
+    zip.start_file(name, entry_options())
+        .map_err(|e| e.to_string())?;
+    let mut bytes = [0u8; 32 * 1024];
+    for samples in clip.samples.chunks(bytes.len() / 4) {
+        let target = &mut bytes[..samples.len() * 4];
+        for (word, sample) in target.chunks_exact_mut(4).zip(samples) {
+            word.copy_from_slice(&sample.to_le_bytes());
+        }
+        zip.write_all(target).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
 
-pub fn load(path: &Path, rate: u32) -> Result<(Session, Option<Attachment>), String> {
-    let project = project_path(path)?;
-    let manifest = File::open(&project).map_err(|e| format!("{}: {e}", project.display()))?;
-    let document: ProjectDocument =
-        serde_json::from_reader(std::io::BufReader::new(manifest)).map_err(|e| e.to_string())?;
+fn write_archive(
+    file: File,
+    mut session: Session,
+    attachment: Option<&Attachment>,
+    samples: &ProjectSamples,
+) -> Result<(), String> {
+    let mut zip = ZipWriter::new(BufWriter::new(file));
+    let mut assets = HashMap::new();
+    for track in session
+        .tracks
+        .iter_mut()
+        .filter(|t| t.instrument == Instrument::Audio)
+    {
+        let source = (track.sample_path.clone(), track.sample_asset);
+        let asset = if let Some(&id) = assets.get(&source) {
+            id
+        } else {
+            let name = sample_name(track.id);
+            zip.start_file(&name, entry_options())
+                .map_err(|e| e.to_string())?;
+            samples.read_wav(track, |source| {
+                io::copy(source, &mut zip).map_err(|e| e.to_string())?;
+                Ok(())
+            })?;
+            assets.insert(source, track.id);
+            track.id
+        };
+        track.sample_path = None;
+        track.sample_asset = Some(asset);
+    }
+
+    let attachment = if let Some(audio) = attachment {
+        let mix = SavedMix::from_attachment(audio);
+        mix.validate()?;
+        write_clip(&mut zip, ORIGINAL, &audio.source)?;
+        for (index, stem) in audio.stems.iter().enumerate() {
+            if stem.audio.rate != audio.source.rate || stem.audio.frames() != audio.source.frames()
+            {
+                return Err(format!("Stem {} has a different time base.", stem.name));
+            }
+            write_clip(&mut zip, &stem_name(index), &stem.audio)?;
+        }
+        Some(EmbeddedAudio {
+            mix,
+            rate: audio.source.rate,
+            frames: audio.source.frames(),
+        })
+    } else {
+        None
+    };
+    zip.start_file(MANIFEST, entry_options())
+        .map_err(|e| e.to_string())?;
+    let manifest = Manifest {
+        version: VERSION,
+        session,
+        attachment,
+    };
+    serde_json::to_writer(&mut zip, &manifest).map_err(|e| e.to_string())?;
+    let mut file = zip.finish().map_err(|e| e.to_string())?;
+    file.flush()
+        .and_then(|()| file.get_ref().sync_all())
+        .map_err(|e| e.to_string())
+}
+
+pub fn save(
+    path: &Path,
+    session: Session,
+    attachment: Option<&Attachment>,
+    samples: &ProjectSamples,
+) -> Result<PathBuf, String> {
+    session.validate()?;
+    if path.file_name().is_none() {
+        return Err("Choose a project file path.".into());
+    }
+    let destination = portable_path(path);
+    if destination != path && destination.symlink_metadata().is_ok() {
+        return Err(format!(
+            "{} already exists. Choose a different .cadence name.",
+            destination.display()
+        ));
+    }
+    let draft = destination.with_file_name(format!(".cadence-save-{}.tmp", unique_suffix()));
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&draft)
+        .map_err(|e| format!("{}: {e}", destination.display()))?;
+    let result = write_archive(file, session, attachment, samples).and_then(|()| {
+        if destination == path {
+            fs::rename(&draft, &destination)
+        } else {
+            // Converting an older path must never replace another portable project silently.
+            fs::hard_link(&draft, &destination)
+        }
+        .map_err(|e| format!("{}: {e}", destination.display()))
+    });
+    let _ = fs::remove_file(&draft);
+    result.map(|()| destination)
+}
+
+fn read_clip(
+    zip: &mut ProjectArchive,
+    name: &str,
+    rate: u32,
+    frames: usize,
+    output_rate: u32,
+) -> Result<ClipAudio, String> {
+    let mut entry = zip.by_name(name).map_err(|e| format!("{name}: {e}"))?;
+    let count = frames * 2;
+    if entry.size() != count as u64 * 4 {
+        return Err(format!("{name}: incorrect saved audio size."));
+    }
+    let mut samples = Vec::new();
+    samples
+        .try_reserve_exact(count)
+        .map_err(|e| e.to_string())?;
+    let mut bytes = [0u8; 32 * 1024];
+    while samples.len() < count {
+        let length = bytes.len().min((count - samples.len()) * 4);
+        let target = &mut bytes[..length];
+        entry
+            .read_exact(target)
+            .map_err(|e| format!("{name}: {e}"))?;
+        samples.extend(
+            target
+                .chunks_exact(4)
+                .map(|word| f32::from_le_bytes(word.try_into().unwrap())),
+        );
+    }
+    // Read to the end of the entry so ZIP integrity checking runs before playback.
+    if entry
+        .read(&mut bytes[..1])
+        .map_err(|e| format!("{name}: {e}"))?
+        != 0
+    {
+        return Err(format!("{name}: trailing audio data."));
+    }
+    ClipAudio::new(samples, rate)?.resample(output_rate)
+}
+
+fn load_archive(reader: BufReader<File>, output_rate: u32) -> Result<Project, String> {
+    let mut zip = ZipArchive::new(reader).map_err(|e| format!("Invalid Cadence project: {e}"))?;
+    let manifest: Manifest = {
+        let entry = zip
+            .by_name(MANIFEST)
+            .map_err(|e| format!("Missing Cadence project manifest: {e}"))?;
+        serde_json::from_reader(entry).map_err(|e| e.to_string())?
+    };
+    if manifest.version != VERSION {
+        return Err(format!(
+            "Unsupported Cadence project version {}.",
+            manifest.version
+        ));
+    }
+    manifest.session.validate()?;
+    for track in manifest
+        .session
+        .tracks
+        .iter()
+        .filter(|t| t.instrument == Instrument::Audio)
+    {
+        let asset = track
+            .sample_asset
+            .ok_or("An imported WAV is missing from the project.")?;
+        let name = sample_name(asset);
+        let entry = zip.by_name(&name).map_err(|e| format!("{name}: {e}"))?;
+        hound::WavReader::new(entry).map_err(|e| format!("{name}: {e}"))?;
+    }
+    let attachment = manifest
+        .attachment
+        .map(|audio| {
+            audio.mix.validate()?;
+            if !(8000..=192000).contains(&audio.rate)
+                || !(1..=audio.rate as usize * 360).contains(&audio.frames)
+            {
+                return Err("Invalid saved audio duration or sample rate.".into());
+            }
+            let source = read_clip(&mut zip, ORIGINAL, audio.rate, audio.frames, output_rate)?;
+            audio.mix.restore(source, |index| {
+                read_clip(
+                    &mut zip,
+                    &stem_name(index),
+                    audio.rate,
+                    audio.frames,
+                    output_rate,
+                )
+            })
+        })
+        .transpose()?;
+    let has_imported_audio = manifest
+        .session
+        .tracks
+        .iter()
+        .any(|track| track.sample_asset.is_some());
+    Ok(Project {
+        session: manifest.session,
+        attachment,
+        samples: ProjectSamples(has_imported_audio.then(|| Arc::new(Mutex::new(zip)))),
+    })
+}
+
+fn load_legacy(path: &Path, reader: BufReader<File>, rate: u32) -> Result<Project, String> {
+    let document: LegacyProject = serde_json::from_reader(reader).map_err(|e| e.to_string())?;
     document.session.validate()?;
     let attachment = document
         .attached_audio
         .map(|audio| {
+            audio.mix.validate()?;
             if audio.directory.components().count() != 2
                 || !audio
                     .directory
                     .components()
-                    .all(|component| matches!(component, Component::Normal(_)))
-                || audio.stems.len() > 6
-                || audio
-                    .stems
-                    .iter()
-                    .any(|stem| !(0.0..=1.5).contains(&stem.gain))
+                    .all(|c| matches!(c, Component::Normal(_)))
             {
-                return Err("Invalid saved stem settings or audio folder.".into());
+                return Err("Invalid saved audio folder.".into());
             }
-            let location = project.parent().unwrap().join(&audio.directory);
+            let location = path.with_file_name(&audio.directory);
             let read = |name: &str| {
                 let path = location.join(name);
                 media::decode(&path)
                     .and_then(|clip| clip.resample(rate))
                     .map_err(|e| format!("{}: {e}", path.display()))
             };
-            let mut attachment = Attachment::new(audio.name, read("original.wav")?);
-            attachment.source_mix = audio.source_mix;
-            for (i, settings) in audio.stems.into_iter().enumerate() {
-                let clip = read(&stem_file(i))?;
-                if clip.frames() != attachment.source.frames() {
-                    return Err(format!(
-                        "Saved stem {} has the wrong length.",
-                        settings.name
-                    ));
-                }
-                attachment.stems.push(Lane {
-                    name: settings.name,
-                    audio: clip,
-                    gain: settings.gain,
-                    mute: settings.mute,
-                    solo: settings.solo,
-                });
-            }
-            attachment.saved = Some(SavedAudio {
-                project,
-                directory: audio.directory,
-            });
-            Ok(attachment)
+            let source = read("original.wav")?;
+            audio
+                .mix
+                .restore(source, |index| read(&format!("stem-{}.wav", index + 1)))
         })
         .transpose()?;
-    Ok((document.session, attachment))
+    Ok(Project {
+        session: document.session,
+        attachment,
+        samples: ProjectSamples::default(),
+    })
+}
+
+pub fn load(path: &Path, rate: u32) -> Result<Project, String> {
+    let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut reader = BufReader::new(file);
+    if reader
+        .fill_buf()
+        .map_err(|e| e.to_string())?
+        .starts_with(b"PK\x03\x04")
+    {
+        load_archive(reader, rate)
+    } else {
+        load_legacy(path, reader, rate)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{audio::AudioDevice, media::MediaEvent, ProjectJob, Studio};
+    use crate::{
+        audio::{self, AudioDevice},
+        media::MediaEvent,
+        ProjectJob, Studio,
+    };
     use std::time::{Duration, Instant};
 
     struct TestFolder(PathBuf);
@@ -335,52 +547,109 @@ mod tests {
         assert!(studio.project_job.is_none(), "{}", studio.status);
     }
 
+    fn assert_audio(expected: &Attachment, actual: &Attachment) {
+        assert_eq!(expected.name, actual.name);
+        assert_eq!(expected.source_mix, actual.source_mix);
+        assert_eq!(expected.source.samples, actual.source.samples);
+        assert_eq!(expected.stems.len(), actual.stems.len());
+        for (a, b) in expected.stems.iter().zip(&actual.stems) {
+            assert_eq!(a.name, b.name);
+            assert_eq!(a.audio.samples, b.audio.samples);
+            assert_eq!(a.gain, b.gain);
+            assert_eq!(a.mute, b.mute);
+            assert_eq!(a.solo, b.solo);
+        }
+    }
+
     #[test]
-    fn saving_mix_changes_reuses_audio_and_restores_from_a_moved_project() {
+    fn one_moved_file_restores_stems_and_plays_imported_wavs() {
         let scratch = TestFolder::new();
-        let old = scratch.0.join("before");
-        fs::create_dir(&old).unwrap();
-        let path = old.join("song.cadence.json");
-        let session = Session::default();
-        let mut attachment = test_audio();
-        save(&path, session.clone(), Some(&mut attachment)).unwrap();
-        let saved_directory = attachment.saved.as_ref().unwrap().directory.clone();
-        attachment.source_mix = true;
-        attachment.stems[1].gain = 1.125;
-        save(&path, session.clone(), Some(&mut attachment)).unwrap();
+        let original = scratch.0.join("imported.wav");
+        let attachment = test_audio();
+        media::write_wav(&attachment.source, &original).unwrap();
+        let mut session = Session::default();
+        let track = session.import_wav(original.clone(), 2).unwrap();
+        let external = ProjectSamples::default();
+        let expected = audio::render_tracks(&session, 8000, &external).unwrap();
+        let saved = scratch.0.join("song.cadence");
+        save(&saved, session, Some(&attachment), &external).unwrap();
+        let relocated = TestFolder::new();
+        let path = relocated.0.join("renamed.cadence");
+        fs::rename(saved, &path).unwrap();
+        fs::remove_file(original).unwrap();
+        assert_eq!(fs::read_dir(&relocated.0).unwrap().count(), 1);
+
+        let reopened = load(&path, 8000).unwrap();
+        assert_audio(&attachment, reopened.attachment.as_ref().unwrap());
+        assert!(reopened.session.track(track).unwrap().sample_path.is_none());
         assert_eq!(
-            attachment.saved.as_ref().unwrap().directory,
-            saved_directory
-        );
-        assert_eq!(
-            fs::read_dir(old.join("song.cadence.json.audio"))
-                .unwrap()
-                .count(),
-            1
+            audio::render_tracks(&reopened.session, 8000, &reopened.samples).unwrap(),
+            expected
         );
 
-        let moved = scratch.0.join("after");
-        fs::rename(&old, &moved).unwrap();
-        let (restored_session, audio) = load(&moved.join("song.cadence.json"), 8000).unwrap();
-        let restored = audio.unwrap();
-        assert_eq!(restored_session, session);
-        assert_eq!(restored.name, attachment.name);
-        assert!(restored.source_mix);
-        assert_eq!(restored.source.samples, attachment.source.samples);
-        assert_eq!(restored.stems.len(), 6);
-        for (current, saved) in attachment.stems.iter().zip(restored.stems) {
-            assert_eq!(current.name, saved.name);
-            assert_eq!(current.audio.samples, saved.audio.samples);
-            assert_eq!(current.gain, saved.gain);
-            assert_eq!(current.mute, saved.mute);
-            assert_eq!(current.solo, saved.solo);
+        // Saving edits over an open archive also preserves its bundled WAVs.
+        let mut changed = reopened.attachment.unwrap();
+        changed.stems[1].gain = 1.125;
+        changed.source_mix = true;
+        save(&path, reopened.session, Some(&changed), &reopened.samples).unwrap();
+        let resaved = load(&path, 8000).unwrap();
+        assert_audio(&changed, resaved.attachment.as_ref().unwrap());
+        assert_eq!(
+            audio::render_tracks(&resaved.session, 8000, &resaved.samples).unwrap(),
+            expected
+        );
+        assert_eq!(fs::read_dir(&relocated.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_legacy_project_converts_without_replacing_an_existing_portable_copy() {
+        let scratch = TestFolder::new();
+        let path = scratch.0.join("song.cadence.json");
+        let relative = Path::new("song.cadence.json.audio/recording");
+        let directory = scratch.0.join(relative);
+        fs::create_dir_all(&directory).unwrap();
+        let audio = test_audio();
+        media::write_wav(&audio.source, &directory.join("original.wav")).unwrap();
+        for (i, stem) in audio.stems.iter().enumerate() {
+            media::write_wav(&stem.audio, &directory.join(format!("stem-{}.wav", i + 1))).unwrap();
         }
+        let mut legacy = serde_json::to_value(Session::default()).unwrap();
+        let mut mix = serde_json::to_value(SavedMix::from_attachment(&audio)).unwrap();
+        mix["directory"] = serde_json::json!(relative);
+        legacy["attached_audio"] = mix;
+        let original = serde_json::to_vec(&legacy).unwrap();
+        fs::write(&path, &original).unwrap();
+        let opened = load(&path, 8000).unwrap();
+        assert_audio(&audio, opened.attachment.as_ref().unwrap());
+        let portable = save(
+            &path,
+            opened.session.clone(),
+            opened.attachment.as_ref(),
+            &opened.samples,
+        )
+        .unwrap();
+        assert_eq!(portable, scratch.0.join("song.cadence"));
+        assert_eq!(fs::read(&path).unwrap(), original);
+        let contents = fs::read(&portable).unwrap();
+        assert!(save(
+            &path,
+            opened.session,
+            opened.attachment.as_ref(),
+            &opened.samples
+        )
+        .is_err());
+        assert_eq!(fs::read(&portable).unwrap(), contents);
+        fs::remove_dir_all(directory).unwrap();
+        assert_audio(
+            &audio,
+            load(&portable, 8000).unwrap().attachment.as_ref().unwrap(),
+        );
     }
 
     #[test]
     fn project_actions_wait_for_stems_and_restore_the_arrangement_mix() {
         let scratch = TestFolder::new();
-        let path = scratch.0.join("song.cadence.json");
+        let path = scratch.0.join("song.cadence");
         let mut writer = Studio::with_device(AudioDevice::simulated());
         let audio = test_audio();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -414,18 +683,11 @@ mod tests {
         assert!(playback.lanes[2].solo);
         drop(playback);
 
-        let directory = &reader
-            .attachment
-            .as_ref()
-            .unwrap()
-            .saved
-            .as_ref()
-            .unwrap()
-            .directory;
-        fs::remove_file(scratch.0.join(directory).join(stem_file(2))).unwrap();
-        reader.open_project(path);
+        let invalid = scratch.0.join("damaged.cadence");
+        fs::write(&invalid, b"PK\x03\x04 damaged").unwrap();
+        reader.open_project(invalid);
         wait_for_file_operation(&mut reader);
-        assert!(reader.status.contains("stem-3.wav"));
+        assert!(reader.status.contains("Invalid Cadence project"));
         assert_eq!(reader.device.state.lock().unwrap().lanes.len(), 6);
     }
 }

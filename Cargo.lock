@@ -718,6 +718,7 @@ dependencies = [
  "sha2",
  "symphonia",
  "ureq",
+ "zip",
 ]
 
 [[package]]

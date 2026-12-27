@@ -132,6 +132,8 @@ pub struct Track {
     pub clips: Vec<Option<Pattern>>,
     #[serde(default)]
     pub sample_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_asset: Option<u64>,
 }
 impl Track {
     pub fn new(id: u64, instrument: Instrument, bars: usize) -> Self {
@@ -146,6 +148,7 @@ impl Track {
             octave: if instrument == Instrument::Bass { 2 } else { 4 },
             clips: vec![None; bars],
             sample_path: None,
+            sample_asset: None,
         }
     }
 }
@@ -248,8 +251,10 @@ impl Session {
             {
                 return Err(format!("Invalid track {}", t.name));
             }
-            if t.instrument == Instrument::Audio && t.sample_path.is_none() {
-                return Err("Audio track lacks a sample".into());
+            if t.instrument == Instrument::Audio
+                && t.sample_path.is_some() == t.sample_asset.is_some()
+            {
+                return Err("Audio track must have one sample source".into());
             }
             for clip in t.clips.iter().flatten() {
                 for st in clip.steps {
@@ -341,9 +346,9 @@ mod tests {
         let s = Session::default();
         let path = std::env::temp_dir().join(format!("cadence-test-{}.json", std::process::id()));
         std::fs::write(&path, serde_json::to_vec(&s).unwrap()).unwrap();
-        let (session, attachment) = crate::project::load(&path, 48_000).unwrap();
-        assert_eq!(s, session);
-        assert!(attachment.is_none());
+        let project = crate::project::load(&path, 48_000).unwrap();
+        assert_eq!(s, project.session);
+        assert!(project.attachment.is_none());
         std::fs::remove_file(path).unwrap();
     }
     #[test]
