@@ -1,6 +1,7 @@
 mod ai;
 mod audio;
 mod media;
+mod producer;
 mod session;
 use ai::{Plan, Provider, ProviderSettings};
 use audio::{frames_per_bar, AudioDevice};
@@ -142,6 +143,7 @@ struct Studio {
     project_path: String,
     export_path: String,
     import_path: String,
+    audio_id: u64,
     attachment: Option<Attachment>,
     media_job: Option<Receiver<media::MediaEvent>>,
     media_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -154,83 +156,10 @@ struct Studio {
 impl Studio {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         style(cc);
-        Self{s:Session::default(),history:History::default(),selected:1,bar:0,note:0,new_instrument:Instrument::Bass,provider:ProviderSettings::new(Provider::Qwen),provider_cache:Default::default(),discovered:vec![],models_job:None,chat:vec![("Cadence".into(),"Your session is ready. Ask me to write an original beat, add a bass phrase, or change the arrangement. I’ll propose editable changes.".into())],draft:String::new(),pending:None,ai_job:None,device:AudioDevice::open(),render_job:None,rendered:None,looping:true,requested_bar:None,status:"Ready · 16-step clips · 4/4".into(),settings:false,mixer:false,piano:false,files:false,project_path:"night-sketch.cadence.json".into(),export_path:"night-sketch.wav".into(),import_path:String::new(),attachment:None,media_job:None,media_cancel:None,media_view:false,media_status:"Attach MP3 or WAV".into(),media_progress:None,media_path_open:false,media_path:String::new()}
+        Self::with_device(AudioDevice::open())
     }
-    fn media_intent(&mut self, prompt: &str) -> bool {
-        let text = prompt.to_lowercase();
-        let Some(a) = &mut self.attachment else {
-            return false;
-        };
-        let action = if (text.contains("instrumental mix")
-            || text.contains("just instrumental")
-            || text.contains("without vocal")
-            || text.contains("pause the vocal")
-            || (text.contains("mute vocal") && !text.contains("unmute vocal"))
-            || text.contains("remove vocal"))
-        {
-            Some(("vocals", 0))
-        } else if text.contains("all stems")
-            || text.contains("vocals back")
-            || text.contains("unmute vocal")
-        {
-            Some(("all", 1))
-        } else if text.contains("original mix") || text.contains("play original") {
-            Some(("original", 2))
-        } else {
-            ["vocals", "drums", "bass", "guitar", "piano", "other"]
-                .into_iter()
-                .find_map(|n| {
-                    if text.contains(&format!("solo {n}")) || text.contains(&format!("isolate {n}"))
-                    {
-                        Some((n, 3))
-                    } else if text.contains(&format!("mute {n}")) {
-                        Some((n, 0))
-                    } else {
-                        None
-                    }
-                })
-        };
-        let Some((name, op)) = action else {
-            return false;
-        };
-        if a.stems.is_empty() && op != 2 {
-            self.chat.push((
-                "Cadence".into(),
-                "I’m still waiting for the local stem model. The original can play now.".into(),
-            ));
-            return true;
-        }
-        a.source_mix = op == 2;
-        for l in &mut a.stems {
-            match op {
-                0 => {
-                    if l.name == name {
-                        l.mute = true;
-                    }
-                    l.solo = false;
-                }
-                1 => {
-                    l.mute = false;
-                    l.solo = false;
-                }
-                3 => {
-                    l.solo = l.name == name;
-                    l.mute = false;
-                }
-                _ => {}
-            }
-        }
-        let answer = match op {
-            0 => format!("Muted {name}; remaining stems are audible."),
-            1 => "All stems enabled.".into(),
-            2 => "Switched to original mix.".into(),
-            _ => format!("Soloed {name}."),
-        };
-        self.media_status = answer.clone();
-        self.chat.push(("Cadence".into(), answer));
-        self.media_view = true;
-        self.sync_media();
-        true
+    fn with_device(device: AudioDevice) -> Self {
+        Self{s:Session::default(),history:History::default(),selected:1,bar:0,note:0,new_instrument:Instrument::Bass,provider:ProviderSettings::new(Provider::Qwen),provider_cache:Default::default(),discovered:vec![],models_job:None,chat:vec![("Cadence".into(),"Use + to attach an MP3 or WAV for local playback and stem separation. Ask me to write an original beat, add a bass phrase, or change the arrangement. I’ll propose editable changes.".into())],draft:String::new(),pending:None,ai_job:None,device,audio_id:0,render_job:None,rendered:None,looping:true,requested_bar:None,status:"Ready · 16-step clips · 4/4".into(),settings:false,mixer:false,piano:false,files:false,project_path:"night-sketch.cadence.json".into(),export_path:"night-sketch.wav".into(),import_path:String::new(),attachment:None,media_job:None,media_cancel:None,media_view:false,media_status:"Attach MP3 or WAV".into(),media_progress:None,media_path_open:false,media_path:String::new()}
     }
     fn choose_media(&mut self) {
         #[cfg(target_os = "macos")]
@@ -266,6 +195,14 @@ impl Studio {
         }
         self.stop(true);
         self.rendered = None;
+        self.audio_id += 1;
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(_, plan)| matches!(plan.actions.as_slice(), [ai::Action::Audio { .. }]))
+        {
+            self.pending = None;
+        }
         self.attachment = None;
         self.media_view = true;
         self.media_progress = None;
@@ -319,15 +256,13 @@ impl Studio {
                 media::MediaEvent::Separated(stems) => {
                     if let Some(a) = &mut self.attachment {
                         a.stems = stems;
-                        a.source_mix = false;
                     }
-                    self.sync_media();
                     self.media_job = None;
                     self.media_cancel = None;
                     self.media_progress = Some(1.);
                     self.media_status =
                         "6 stems ready · mute vocals for an instrumental mix".into();
-                    self.chat.push(("Cadence".into(),"Separation finished: vocals, drums, bass, guitar, piano and other. Use M or S on each stem; the original remains available for comparison.".into()));
+                    self.chat.push(("Cadence".into(),"Separation finished: vocals, drums, bass, guitar, piano and other. Original stays selected. Switch to Separated or use Instrumental, M or S to hear stems.".into()));
                 }
                 media::MediaEvent::Failed(e) => {
                     self.media_job = None;
@@ -391,7 +326,7 @@ impl Studio {
                 }
             });
         });
-        label(ui,"Listen, isolate and mix your own audio. Neural inference runs locally; nothing is uploaded.");
+        label(ui,"Audio stays on this device. Producer can share mix and playback status with your selected model.");
         if self.media_job.is_some() {
             egui::Frame::new()
                 .fill(PANEL)
@@ -477,19 +412,13 @@ impl Studio {
                             }
                         }
                         if !a.stems.is_empty() {
-                            if button(
-                                ui,
-                                if a.source_mix {
-                                    "Original mix"
-                                } else {
-                                    "Separated mix"
-                                },
-                                !a.source_mix,
-                            )
-                            .clicked()
-                            {
-                                a.source_mix = !a.source_mix;
-                                sync = true
+                            if button(ui, "Original", a.source_mix).clicked() {
+                                a.source_mix = true;
+                                sync = true;
+                            }
+                            if button(ui, "Separated", !a.source_mix).clicked() {
+                                a.source_mix = false;
+                                sync = true;
                             }
                         }
                     });
@@ -498,8 +427,11 @@ impl Studio {
                 let r =
                     ui.add(egui::Slider::new(&mut cursor, 0..=a.source.frames()).show_value(false));
                 if r.changed() {
+                    self.rendered = None;
+                    self.render_job = None;
                     if let Ok(mut p) = self.device.state.lock() {
                         if p.lanes.is_empty() {
+                            p.playing = false;
                             p.samples.clear();
                             p.lanes = a.lanes();
                         }
@@ -569,14 +501,22 @@ impl Studio {
                                                 .on_hover_text("Mute this stem")
                                                 .clicked()
                                             {
+                                                a.source_mix = false;
                                                 lane.mute = !lane.mute;
+                                                if lane.mute {
+                                                    lane.solo = false;
+                                                }
                                                 sync = true;
                                             }
                                             if button(ui, "S", lane.solo)
                                                 .on_hover_text("Solo this stem")
                                                 .clicked()
                                             {
+                                                a.source_mix = false;
                                                 lane.solo = !lane.solo;
+                                                if lane.solo {
+                                                    lane.mute = false;
+                                                }
                                                 sync = true;
                                             }
                                         });
@@ -601,17 +541,20 @@ impl Studio {
                                         },
                                     );
                                     ui.vertical(|ui| {
-                                        ui.add(
-                                            egui::Slider::new(&mut lane.gain, 0.0..=1.5)
-                                                .text("Gain"),
-                                        );
+                                        if ui
+                                            .add_enabled(
+                                                !a.source_mix,
+                                                egui::Slider::new(&mut lane.gain, 0.0..=1.5)
+                                                    .text("Gain"),
+                                            )
+                                            .changed()
+                                        {
+                                            sync = true;
+                                        }
                                         if ui.small_button("Export WAV").clicked() {
                                             click_export = true;
                                         }
                                     });
-                                    if ui.input(|i| i.pointer.any_released()) {
-                                        sync = true;
-                                    }
                                 });
                             });
                         if click_export {
@@ -714,17 +657,18 @@ impl Studio {
         }
         let prompt = std::mem::take(&mut self.draft);
         self.chat.push(("You".into(), prompt.clone()));
+        self.pending = None;
         if self.media_intent(&prompt) {
             return;
         }
-        self.pending = None;
+        let snapshot = self.audio_snapshot();
         let s = self.s.clone();
         let cfg = self.provider.clone();
         let (tx, rx) = mpsc::channel();
         self.ai_job = Some(rx);
         self.status = format!("Asking {}…", cfg.provider.label());
         std::thread::spawn(move || {
-            let result = ai::ask(&cfg, &s, &prompt).map(|plan| (s, plan));
+            let result = ai::ask(&cfg, &s, &prompt, snapshot).map(|plan| (s, plan));
             let _ = tx.send(result);
         });
     }
@@ -737,10 +681,7 @@ impl Studio {
                     self.ai_job = None;
                     match result {
                         Ok((base, plan)) => {
-                            self.chat.push(("Cadence".into(), plan.reply.clone()));
-                            self.status =
-                                format!("{} proposed edits · review and apply", plan.actions.len());
-                            self.pending = Some((base, plan));
+                            self.receive_plan(base, plan);
                         }
                         Err(e) => {
                             self.chat.push(("Error".into(), e.clone()));
@@ -1351,9 +1292,9 @@ impl Studio {
                             label(
                                 ui,
                                 if count > 0 {
-                                    format!("{} separate stems", count)
+                                    format!("{} mix · {} stems", a.mix(), count)
                                 } else {
-                                    "Audio attached locally".into()
+                                    "Original mix · local".into()
                                 },
                             );
                         });
@@ -1396,9 +1337,15 @@ impl Studio {
                 .inner_margin(8)
                 .show(ui, |ui| {
                     ui.label(
-                        RichText::new(format!("{} EDITS READY", plan.actions.len()))
-                            .strong()
-                            .color(ACCENT),
+                        RichText::new(
+                            if matches!(plan.actions.as_slice(), [ai::Action::Audio { .. }]) {
+                                "LOCAL AUDIO CONTROL".to_owned()
+                            } else {
+                                format!("{} EDITS READY", plan.actions.len())
+                            },
+                        )
+                        .strong()
+                        .color(ACCENT),
                     );
                     if base != &self.s {
                         label(
@@ -1424,7 +1371,7 @@ impl Studio {
                 if ui
                     .add_enabled(
                         base == &self.s,
-                        egui::Button::new(RichText::new("Apply edits").color(BG)).fill(ACCENT),
+                        egui::Button::new(RichText::new("Apply").color(BG)).fill(ACCENT),
                     )
                     .clicked()
                 {
@@ -1437,6 +1384,10 @@ impl Studio {
         }
         if apply {
             if let Some((_, plan)) = self.pending.take() {
+                if let [ai::Action::Audio { id, command }] = plan.actions.as_slice() {
+                    self.run_control(*id, command.clone());
+                    return;
+                }
                 match ai::commit_plan(&mut self.s, &mut self.history, &plan) {
                     Ok(()) => {
                         self.selected_valid();
@@ -1851,6 +1802,7 @@ fn main() -> eframe::Result<()> {
             &cfg,
             &session,
             "Set tempo to exactly 124 BPM. Do not change anything else.",
+            serde_json::Value::Null,
         ) {
             Ok(plan) => {
                 let after = ai::apply_plan(&session, &plan).expect("invalid verification plan");

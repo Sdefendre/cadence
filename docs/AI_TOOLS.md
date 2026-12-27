@@ -10,6 +10,7 @@ The model proposes one `edit_session` batch, with a short reply and actions. All
 
 | Action | Required / optional parameters |
 |---|---|
+| audio | standalone action with current numeric id and command object, e.g. `{"kind":"solo","stem":"vocals"}` or `{"kind":"seek","seconds":12}`. Apply checks the attachment again. |
 | set_title | title |
 | set_tempo | bpm (60–200) |
 | set_length | bars (2–32) |

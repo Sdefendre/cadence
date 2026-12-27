@@ -247,6 +247,17 @@ pub struct AudioDevice {
     _stream: Option<cpal::Stream>,
 }
 impl AudioDevice {
+    #[cfg(test)]
+    pub fn simulated() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(Playback::default())),
+            rate: 8000,
+            available: true,
+            error: String::new(),
+            #[cfg(target_os = "macos")]
+            _stream: None,
+        }
+    }
     #[cfg(not(target_os = "macos"))]
     pub fn open() -> Self {
         Self {
