@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub const STEPS: usize = 16;
 pub const MAX_BARS: usize = 32;
@@ -132,6 +132,8 @@ pub struct Track {
     pub clips: Vec<Option<Pattern>>,
     #[serde(default)]
     pub sample_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_asset: Option<u64>,
 }
 impl Track {
     pub fn new(id: u64, instrument: Instrument, bars: usize) -> Self {
@@ -146,6 +148,7 @@ impl Track {
             octave: if instrument == Instrument::Bass { 2 } else { 4 },
             clips: vec![None; bars],
             sample_path: None,
+            sample_asset: None,
         }
     }
 }
@@ -248,8 +251,10 @@ impl Session {
             {
                 return Err(format!("Invalid track {}", t.name));
             }
-            if t.instrument == Instrument::Audio && t.sample_path.is_none() {
-                return Err("Audio track lacks a sample".into());
+            if t.instrument == Instrument::Audio
+                && t.sample_path.is_some() == t.sample_asset.is_some()
+            {
+                return Err("Audio track must have one sample source".into());
             }
             for clip in t.clips.iter().flatten() {
                 for st in clip.steps {
@@ -262,17 +267,6 @@ impl Session {
             }
         }
         Ok(())
-    }
-    pub fn save(&self, path: &Path) -> Result<(), String> {
-        self.validate()?;
-        let doc = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(path, doc).map_err(|e| e.to_string())
-    }
-    pub fn load(path: &Path) -> Result<Self, String> {
-        let x: Self = serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-        x.validate()?;
-        Ok(x)
     }
     pub fn import_wav(&mut self, path: PathBuf, bar: usize) -> Result<u64, String> {
         if bar >= self.bars {
@@ -348,11 +342,13 @@ mod tests {
         assert!(Pattern::from_text("x", 0.5).is_err());
     }
     #[test]
-    fn save_roundtrip() {
+    fn legacy_session_opens_as_project() {
         let s = Session::default();
         let path = std::env::temp_dir().join(format!("cadence-test-{}.json", std::process::id()));
-        s.save(&path).unwrap();
-        assert_eq!(s, Session::load(&path).unwrap());
+        std::fs::write(&path, serde_json::to_vec(&s).unwrap()).unwrap();
+        let project = crate::project::load(&path, 48_000).unwrap();
+        assert_eq!(s, project.session);
+        assert!(project.attachment.is_none());
         std::fs::remove_file(path).unwrap();
     }
     #[test]

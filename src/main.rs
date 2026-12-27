@@ -2,10 +2,12 @@ mod ai;
 mod audio;
 mod media;
 mod producer;
+mod project;
 mod session;
 use ai::{Plan, Provider, ProviderSettings};
 use audio::{frames_per_bar, AudioDevice};
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
+use project::{Attachment, Project, ProjectSamples};
 use session::{History, Instrument, Pattern, Session, STEPS};
 use std::{
     path::{Path, PathBuf},
@@ -118,24 +120,21 @@ fn draw_playhead(ui: &egui::Ui, x: f32, top: f32, bottom: f32) {
         Stroke::new(1.5_f32, Color32::WHITE),
     );
 }
-struct Attachment {
-    name: String,
-    source: media::ClipAudio,
-    stems: Vec<media::Lane>,
-    source_mix: bool,
+enum ProjectJob {
+    WaitingToSave(PathBuf),
+    Saving(Receiver<Result<ProjectEvent, String>>),
+    Opening(Receiver<Result<ProjectEvent, String>>),
 }
-impl Attachment {
-    fn using_original(&self) -> bool {
-        self.source_mix || self.stems.is_empty()
-    }
-    fn lanes(&self) -> Vec<media::Lane> {
-        if self.using_original() {
-            vec![media::Lane::new("Original mix", self.source.clone())]
-        } else {
-            self.stems.clone()
-        }
-    }
+
+enum ProjectEvent {
+    Saved {
+        requested: PathBuf,
+        path: PathBuf,
+        stems: Option<usize>,
+    },
+    Opened(PathBuf, Project),
 }
+
 struct Studio {
     s: Session,
     history: History,
@@ -161,6 +160,9 @@ struct Studio {
     piano: bool,
     files: bool,
     project_path: String,
+    project_samples: ProjectSamples,
+    project_job: Option<ProjectJob>,
+    close_after_save: bool,
     export_path: String,
     import_path: String,
     audio_id: u64,
@@ -179,7 +181,15 @@ impl Studio {
         Self::with_device(AudioDevice::open())
     }
     fn with_device(device: AudioDevice) -> Self {
-        Self{s:Session::default(),history:History::default(),selected:1,bar:0,note:0,new_instrument:Instrument::Bass,provider:ProviderSettings::new(Provider::Qwen),provider_cache:Default::default(),discovered:vec![],models_job:None,chat:vec![("Cadence".into(),"Use + to attach an MP3 or WAV for local playback and stem separation. Ask me to write an original beat, add a bass phrase, or change the arrangement. I’ll propose editable changes.".into())],draft:String::new(),pending:None,ai_job:None,device,audio_id:0,render_job:None,rendered:None,looping:true,status:"Ready · 16-step clips · 4/4".into(),settings:false,mixer:false,piano:false,files:false,project_path:"night-sketch.cadence.json".into(),export_path:"night-sketch.wav".into(),import_path:String::new(),attachment:None,media_job:None,media_cancel:None,reveal_audio:false,media_status:String::new(),media_progress:None,media_path_open:false,media_path:String::new()}
+        let project_path = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .map(|home| home.join("Documents"))
+            .filter(|documents| documents.is_dir())
+            .unwrap_or_default()
+            .join("night-sketch.cadence")
+            .to_string_lossy()
+            .into_owned();
+        Self{s:Session::default(),history:History::default(),selected:1,bar:0,note:0,new_instrument:Instrument::Bass,provider:ProviderSettings::new(Provider::Qwen),provider_cache:Default::default(),discovered:vec![],models_job:None,chat:vec![("Cadence".into(),"Use + to attach an MP3 or WAV for local playback and stem separation. Ask me to write an original beat, add a bass phrase, or change the arrangement. I’ll propose editable changes.".into())],draft:String::new(),pending:None,ai_job:None,device,audio_id:0,render_job:None,rendered:None,looping:true,status:"Ready · 16-step clips · 4/4".into(),settings:false,mixer:false,piano:false,files:false,project_path,project_samples:ProjectSamples::default(),project_job:None,close_after_save:false,export_path:"night-sketch.wav".into(),import_path:String::new(),attachment:None,media_job:None,media_cancel:None,reveal_audio:false,media_status:String::new(),media_progress:None,media_path_open:false,media_path:String::new()}
     }
     fn choose_media(&mut self) {
         #[cfg(target_os = "macos")]
@@ -265,12 +275,7 @@ impl Studio {
                         .unwrap_or("Audio attachment")
                         .to_owned();
                     self.chat.push(("Cadence".into(),format!("Added {} to Arrangement. The original plays while separation runs locally.",name)));
-                    self.attachment = Some(Attachment {
-                        name,
-                        source,
-                        stems: vec![],
-                        source_mix: false,
-                    });
+                    self.attachment = Some(Attachment::new(name, source));
                     self.sync_media();
                     self.media_status = "Original mix ready · separating…".into();
                 }
@@ -280,7 +285,7 @@ impl Studio {
                 }
                 media::MediaEvent::Separated(stems) => {
                     if let Some(a) = &mut self.attachment {
-                        a.stems = stems;
+                        a.replace_stems(stems);
                     }
                     self.media_job = None;
                     self.media_cancel = None;
@@ -573,11 +578,12 @@ impl Studio {
         }
         let (tx, rx) = mpsc::channel();
         let s = self.s.clone();
+        let samples = self.project_samples.clone();
         let rate = self.device.rate;
         self.render_job = Some(rx);
         self.status = "Preparing audio…".into();
         std::thread::spawn(move || {
-            let result = audio::render_tracks(&s, rate).map(|v| (s, v));
+            let result = audio::render_tracks(&s, rate, &samples).map(|v| (s, v));
             let _ = tx.send(result);
         });
     }
@@ -613,6 +619,7 @@ impl Studio {
     }
     fn poll(&mut self, ctx: &egui::Context) {
         self.poll_media();
+        self.poll_project(ctx);
 
         if let Some(rx) = &self.ai_job {
             match rx.try_recv() {
@@ -691,6 +698,7 @@ impl Studio {
             || self.models_job.is_some()
             || self.ai_job.is_some()
             || self.render_job.is_some()
+            || self.project_job.is_some()
         {
             ctx.request_repaint_after(Duration::from_millis(32));
         }
@@ -1506,6 +1514,117 @@ impl Studio {
                 });
             });
     }
+    fn save_project(&mut self, path: PathBuf) {
+        if self.media_job.is_some() {
+            self.project_job = Some(ProjectJob::WaitingToSave(path));
+            self.status = "Save queued · waiting for separation".into();
+        } else {
+            self.start_project_save(path);
+        }
+    }
+
+    fn start_project_save(&mut self, path: PathBuf) {
+        let session = self.s.clone();
+        let attachment = self.attachment.clone();
+        let samples = self.project_samples.clone();
+        let (tx, rx) = mpsc::channel();
+        self.project_job = Some(ProjectJob::Saving(rx));
+        self.status = "Saving project…".into();
+        std::thread::spawn(move || {
+            let result =
+                project::save(&path, session, attachment.as_ref(), &samples).map(|saved| {
+                    ProjectEvent::Saved {
+                        requested: path,
+                        path: saved,
+                        stems: attachment.as_ref().map(|audio| audio.stems.len()),
+                    }
+                });
+            let _ = tx.send(result);
+        });
+    }
+
+    fn open_project(&mut self, path: PathBuf) {
+        if self.project_job.is_some() {
+            self.status = "Wait for the current project operation to finish.".into();
+            return;
+        }
+        let rate = self.device.rate;
+        let (tx, rx) = mpsc::channel();
+        self.project_job = Some(ProjectJob::Opening(rx));
+        self.status = "Opening project…".into();
+        std::thread::spawn(move || {
+            let result =
+                project::load(&path, rate).map(|project| ProjectEvent::Opened(path, project));
+            let _ = tx.send(result);
+        });
+    }
+
+    fn poll_project(&mut self, ctx: &egui::Context) {
+        if self.media_job.is_none()
+            && matches!(self.project_job, Some(ProjectJob::WaitingToSave(_)))
+        {
+            if let Some(ProjectJob::WaitingToSave(path)) = self.project_job.take() {
+                self.start_project_save(path);
+            }
+        }
+        let Some(ProjectJob::Saving(rx) | ProjectJob::Opening(rx)) = &self.project_job else {
+            return;
+        };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err("Project file operation stopped.".into()),
+        };
+        self.project_job = None;
+        match result {
+            Ok(ProjectEvent::Saved {
+                requested,
+                path,
+                stems,
+            }) => {
+                if Path::new(&self.project_path) == requested {
+                    self.project_path = path.to_string_lossy().into_owned();
+                }
+                let description = match stems {
+                    Some(0) => " · original audio saved".into(),
+                    Some(count) => format!(" · {count} stems saved"),
+                    None => String::new(),
+                };
+                self.status = format!("Saved {}{description}", path.display());
+                if std::mem::take(&mut self.close_after_save) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            Ok(ProjectEvent::Opened(path, project)) => {
+                self.stop(true);
+                self.detach_media();
+                self.rendered = None;
+                self.history = History::default();
+                self.pending = None;
+                self.ai_job = None;
+                self.s = project.session;
+                self.project_samples = project.samples;
+                self.selected_valid();
+                self.attachment = project.attachment;
+                if let Some(audio) = &self.attachment {
+                    self.media_status = if audio.stems.is_empty() {
+                        "Original audio restored".into()
+                    } else {
+                        format!("{} saved stems restored", audio.stems.len())
+                    };
+                    self.reveal_audio = true;
+                }
+                self.sync_media();
+                self.project_path = path.to_string_lossy().into_owned();
+                self.status = format!("Opened {}", path.display());
+            }
+            Err(error) => {
+                self.close_after_save = false;
+                self.status = error;
+            }
+        }
+    }
+
     fn file_panel(&mut self, ctx: &egui::Context) {
         let mut open = self.files;
         egui::Window::new("Project files")
@@ -1516,41 +1635,50 @@ impl Studio {
                 ui.label("Session title");
                 ui.add(egui::TextEdit::singleline(&mut self.s.title).char_limit(160));
                 self.changed(before);
-                ui.label("Session path");
+                ui.label("Project path");
                 ui.text_edit_singleline(&mut self.project_path);
                 ui.horizontal(|ui| {
-                    if ui.button("Save session").clicked() {
-                        self.status = self
-                            .s
-                            .save(Path::new(&self.project_path))
-                            .map(|_| format!("Saved {}", self.project_path))
-                            .unwrap_or_else(|e| e)
+                    let available = self.project_job.is_none();
+                    if ui.add_enabled(available, egui::Button::new("Save project")).clicked() {
+                        self.save_project(PathBuf::from(&self.project_path));
                     }
-                    if ui.button("Open session").clicked() {
-                        match Session::load(Path::new(&self.project_path)) {
-                            Ok(s) => {
-                                let before = self.s.clone();
-                                self.s = s;
-                                self.changed(before);
-                                self.stop(true);
-                                self.detach_media();
-                                self.status = "Session opened".into()
-                            }
-                            Err(e) => self.status = e,
+                    if ui.add_enabled(available, egui::Button::new("Open project")).clicked() {
+                        self.open_project(PathBuf::from(&self.project_path));
+                    }
+                    #[cfg(target_os = "macos")]
+                    if ui.add_enabled(available, egui::Button::new("Browse…")).clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Cadence projects", &["cadence", "json"])
+                            .pick_file()
+                        {
+                            self.open_project(path);
                         }
+                    }
+                    if !available {
+                        ui.spinner();
+                    }
+                    if matches!(self.project_job, Some(ProjectJob::WaitingToSave(_)))
+                        && ui.button("Cancel queued save").clicked()
+                    {
+                        self.project_job = None;
+                        self.close_after_save = false;
+                        self.status = "Queued save cancelled".into();
                     }
                 });
                 ui.separator();
                 ui.label("WAV export path");
                 ui.text_edit_singleline(&mut self.export_path);
-                if ui.button("Export stereo WAV").clicked() {
+                if ui
+                    .add_enabled(self.project_job.is_none(), egui::Button::new("Export stereo WAV"))
+                    .clicked()
+                {
                     let path = Path::new(&self.export_path);
                     let lanes = self
                         .attachment
                         .as_ref()
                         .map(Attachment::lanes)
                         .unwrap_or_default();
-                    self.status = audio::export_mix(&self.s, &lanes, path)
+                    self.status = audio::export_mix(&self.s, &lanes, &self.project_samples, path)
                         .map(|_| format!("Exported {}", path.display()))
                         .unwrap_or_else(|e| e)
                 }
@@ -1573,7 +1701,7 @@ impl Studio {
                 }
                 label(
                     ui,
-                    "Project JSON references imported audio by local file path; keep those files.",
+                    "A .cadence project file includes its stems, mixer settings, and imported WAV tracks.",
                 );
             });
         self.files = open;
@@ -1581,9 +1709,25 @@ impl Studio {
 }
 impl eframe::App for Studio {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if matches!(
+            self.project_job,
+            Some(ProjectJob::WaitingToSave(_) | ProjectJob::Saving(_))
+        ) && ctx.input(|input| input.viewport().close_requested())
+        {
+            self.close_after_save = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
         self.poll(ctx);
         if let Some(path) = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone())) {
-            self.attach_media(path);
+            match path.extension().and_then(|suffix| suffix.to_str()) {
+                Some(suffix)
+                    if suffix.eq_ignore_ascii_case("cadence")
+                        || suffix.eq_ignore_ascii_case("json") =>
+                {
+                    self.open_project(path);
+                }
+                _ => self.attach_media(path),
+            }
         }
         self.selected_valid();
         if !ctx.wants_keyboard_input() {
