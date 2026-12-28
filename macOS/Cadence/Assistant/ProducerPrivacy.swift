@@ -51,6 +51,7 @@ enum ProducerPrivacy {
 
   private struct Aliases {
     var tracks: [String: String] = [:]
+    var tracksByID: [String: String] = [:]
     var trackReferencesByAlias: [String: String] = [:]
     var trackCounts: [String: Int] = [:]
     var regionCount = 0
@@ -66,7 +67,7 @@ enum ProducerPrivacy {
         let prefix = "\(role) stem"
         trackCounts[prefix, default: 0] += 1
         alias = trackCounts[prefix] == 1 ? prefix : "\(prefix) \(trackCounts[prefix]!)"
-      } else if rawName.localizedCaseInsensitiveContains("stem") {
+      } else if kind == "aux", rawName.localizedCaseInsensitiveContains("stem") {
         let prefix = "Stem folder"
         trackCounts[prefix, default: 0] += 1
         alias = trackCounts[prefix] == 1 ? prefix : "\(prefix) \(trackCounts[prefix]!)"
@@ -80,22 +81,19 @@ enum ProducerPrivacy {
         trackCounts[prefix, default: 0] += 1
         alias = "\(prefix) \(trackCounts[prefix]!)"
       }
-      // Selected-track summaries only carry a name. Keep the first occurrence
-      // deterministically; command restoration always uses the unambiguous ID.
-      if tracks[rawName] == nil { tracks[rawName] = alias }
+      // Prefer stable IDs. For name-only summaries an ambiguous selection must
+      // never point to a different track just because it came first.
+      if let id = object["id"]?.stringValue { tracksByID[id] = alias }
+      tracks[rawName] = tracks[rawName] == nil ? alias : "Selected track"
       trackReferencesByAlias[alias.lowercased()] = object["id"]?.stringValue ?? rawName
       return alias
     }
 
     private func stemRole(in name: String) -> String? {
       let lowered = name.lowercased()
-      if lowered.contains("vocal") { return "Vocals" }
-      if lowered.contains("drum") { return "Drums" }
-      if lowered.contains("bass") { return "Bass" }
-      if lowered.contains("guitar") { return "Guitar" }
-      if lowered.contains("piano") { return "Piano" }
-      if lowered.contains("other") { return "Other" }
-      return nil
+      return ["Vocals", "Drums", "Bass", "Guitar", "Piano", "Other"].first {
+        lowered == $0.lowercased() || lowered.hasSuffix(" " + $0.lowercased())
+      }
     }
   }
 
@@ -151,6 +149,10 @@ enum ProducerPrivacy {
         }
       case "selectedTracks":
         let names = value.arrayValue ?? []
+        if let ids = object["selectedTrackIDs"]?.arrayValue, ids.count == names.count {
+          result[key] = .array(ids.map { .string(aliases.tracksByID[$0.stringValue ?? ""] ?? "Selected track") })
+          continue
+        }
         result[key] = .array(names.map { entry in
           guard let name = entry.stringValue else { return clean(entry, aliases: &aliases, location: .workspace) }
           return .string(aliases.tracks[name] ?? "Selected track")

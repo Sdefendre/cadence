@@ -85,10 +85,11 @@ struct ProducerPrivacyTests {
         ["id": "track-three", "name": "Private Take", "kind": "audio", "regions": 1],
         ["id": "track-four", "name": "Private Take", "kind": "audio", "regions": 1],
       ],
-      "workspace": ["selectedTracks": ["Private Stem Folder", "Private Take"]],
+      "workspace": ["selectedTracks": ["Private Stem Folder", "Private Take"], "selectedTrackIDs": ["track-two", "track-four"]],
     ]
 
     let summary = ProducerPrivacy.makeSummary(duplicate)
+    #expect(summary.value["workspace"]?["selectedTracks"] == ["Stem folder 2", "Audio track 2"])
     let text = summary.value.jsonString
     #expect(!text.contains("Unreleased Private Project") && !text.contains("Private Stem Folder") && !text.contains("Private Take"))
     #expect(text.contains("Stem folder") && text.contains("Stem folder 2"))

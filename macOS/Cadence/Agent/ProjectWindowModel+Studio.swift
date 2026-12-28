@@ -8,6 +8,7 @@ extension ProjectWindowModel: StudioSession {
     let regions = project.tracks.flatMap(\.regions).filter { selectedRegionIDs.contains($0.id) }
     return [
       "selectedTracks": .array(tracks.map { .string($0.name) }),
+      "selectedTrackIDs": .array(tracks.map { .string(String($0.id.uuidString.lowercased().prefix(8))) }),
       "selectedRegions": .array(regions.map { .string(String($0.id.uuidString.prefix(8))) }),
       "panels": .array(StudioPanel.allCases.filter(panelVisible).map { .string($0.rawValue) }),
       "tool": .string(tool.rawValue), "recording": .bool(engine.isRecording),

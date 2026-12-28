@@ -63,6 +63,14 @@ struct StemComparisonTests {
     #expect(CompareStemMix.isAvailable(for: source, in: project))
   }
 
+  @Test func coincidentSourcesCannotBorrowEachOthersStems() throws {
+    var (project, source, _) = split()
+    let copy = Region(name: "Source Mix", start: .zero, length: .quarterNotes(64), content: .audio(AudioRegionContent(fileID: audio.id)))
+    project.tracks.append(Track(name: "Duplicate", kind: .audio, regions: [copy]))
+    #expect(CompareStemMix.sourceRegion(for: source, in: project) == nil)
+    #expect(CompareStemMix.sourceRegion(for: copy.id, in: project) == nil)
+  }
+
   @Test func incompleteOrAmbiguousStemGroupsLeaveProjectUnchanged() throws {
     var (incomplete, source, _) = split(stems: ["Drums", "Bass", "Other"])
     let beforeIncomplete = incomplete

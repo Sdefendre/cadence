@@ -91,8 +91,15 @@ public struct CompareStemMix: EditCommand {
       }
     }
 
+    // Only plausible originals need a full stack lookup. This also keeps a window
+    // full of unrelated regions from paying for a scan of the project per region.
+    let suffix = " – Vocals"
+    let sourceNames = Set(project.tracks.filter { $0.stackID != nil }.flatMap(\.regions).compactMap { region in
+      region.name.hasSuffix(suffix) ? String(region.name.dropLast(suffix.count)) : nil
+    })
+    guard !sourceNames.isEmpty else { return nil }
     let all = project.tracks.flatMap(\.regions).compactMap { region -> Region.ID? in
-      guard case .audio = region.content else { return nil }
+      guard case .audio = region.content, sourceNames.contains(region.name) else { return nil }
       return isAvailable(for: region.id, in: project) ? region.id : nil
     }
     return all.count == 1 ? all[0] : nil
@@ -116,6 +123,14 @@ public struct CompareStemMix: EditCommand {
     guard case .audio = source.content else {
       throw EditError.invalidValue("Select the original audio region to compare its stems.")
     }
+    // Older projects have no persistent source-to-stem ID. Two coincident clips
+    // with identical names cannot be safely distinguished by their labels.
+    guard !project.tracks.contains(where: { track in
+      track.regions.contains { other in
+        guard case .audio = other.content else { return false }
+        return other.id != source.id && other.name == source.name && other.start == source.start && other.length == source.length
+      }
+    }) else { throw EditError.invalidValue("Several source regions match this split.") }
     let prefix = source.name + " – "
     let sourceStackID = project.tracks.first(where: { $0.regions.contains(where: { $0.id == source.id }) })?.stackID
     let generatedStackIDs = Set(project.tracks.compactMap { track -> Track.ID? in
