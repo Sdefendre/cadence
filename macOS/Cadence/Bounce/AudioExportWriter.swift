@@ -65,11 +65,12 @@ extension ProjectWindowModel {
     (project.audioFiles + project.tracks.compactMap(\.freezeFile)).compactMap { document.url(for: $0) }
   }
 
-  /// Use the bounce sheet as parent when it is already presented. Avoid a nested modal loop.
+  /// Bounce already owns a sheet. Present a separate panel in that case so AppKit
+  /// never queues the picker behind the very dialog waiting for its response.
   func exportDestination(_ panel: NSSavePanel) async -> URL? {
     let response: NSApplication.ModalResponse
-    if let window = hostWindow {
-      response = await panel.beginSheetModal(for: window.attachedSheet ?? window)
+    if bounce == nil, let window = hostWindow, window.attachedSheet == nil {
+      response = await panel.beginSheetModal(for: window)
     } else {
       response = await panel.begin()
     }

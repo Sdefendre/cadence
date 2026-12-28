@@ -65,7 +65,11 @@ extension ProjectWindowModel: StudioSession {
     switch action {
     case .importAudio: activeImporter = .audio
     case .importMIDI: activeImporter = .midi
-    case .exportTracks: showExportAllTracks()
+    case .exportTracks:
+      guard bounce == nil else {
+        throw AgentError.notPossible("Finish or close the current audio export first.")
+      }
+      showExportAllTracks()
     case .exportMIDI: isShowingMIDIExporter = true
     case .exportDAWProject: exportDAWProject()
     case .exportScorePDF, .exportMusicXML:

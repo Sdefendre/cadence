@@ -88,6 +88,24 @@ struct BounceDialogTests {
     #expect(!FileManager.default.fileExists(atPath: result.url.path))
   }
 
+  @Test func agentReportsBusyInsteadOfReplacingAnActiveSave() async throws {
+    let window = makeWindow()
+    defer { window.engine.shutDown() }
+    window.showBounce()
+    let bounce = try #require(window.bounce)
+    bounce.isSaving = true
+    await #expect(throws: AgentError.notPossible("Finish or close the current audio export first.")) {
+      try await window.runStudioAction(.exportTracks)
+    }
+    #expect(window.bounce === bounce)
+    #expect(window.errorMessage == nil)
+    bounce.isSaving = false
+    window.closeBounce()
+    try await window.runStudioAction(.exportTracks)
+    #expect(window.bounce?.target == .allTracks)
+    window.closeBounce()
+  }
+
   @Test func settingsAreRememberedForTheNextBounce() throws {
     let window = makeWindow()
     defer { window.engine.shutDown() }
