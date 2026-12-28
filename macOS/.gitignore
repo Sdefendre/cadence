@@ -14,8 +14,10 @@ build/
 # Python
 __pycache__/
 
-# The Stem Splitter model (84 MB): fetched by Scripts/fetch-stem-model.sh, bundled at build time.
+# The Stem Splitter models: fetched by Scripts/fetch-stem-model.sh, bundled at build time.
 Cadence/StemModel/*.th
+Cadence/StemModel/*.safetensors
+Cadence/StemModel/*.partial
 
 # Coverage output and local developer credentials
 *.profraw

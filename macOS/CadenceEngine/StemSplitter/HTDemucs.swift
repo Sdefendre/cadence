@@ -7,7 +7,7 @@ import Accelerate
 import Foundation
 
 /// Meta's Hybrid Transformer Demucs (htdemucs, MIT licence), run in Swift: it splits a
-/// stereo mix at 44.1 kHz into drums, bass, other and vocals. Two U-Nets, one on the
+/// stereo mix at 44.1 kHz into the sources supplied by its checkpoint. Two U-Nets, one on the
 /// spectrogram and one on the waveform, meet in a cross-attention transformer, and their
 /// outputs are added. This follows `demucs/htdemucs.py` step by step, for one segment of
 /// 7.8 seconds at a time (see `StemSplitter` for whole songs).
@@ -16,20 +16,42 @@ final class HTDemucs: @unchecked Sendable {
   static let sampleRate = 44_100.0
   /// The training segment, 7.8 s: what the model always works on (shorter input is padded).
   let segmentLength: Int
+  let sourceNames: [String]
 
   private let weights: [String: TorchCheckpoint.Tensor]
   private let stft = StemSTFT(size: 4096, hop: 1024)
   private let depth = 4
-  private let transformerChannels = 512
+  private let transformerChannels: Int
+  private let hasChannelSamplers: Bool
   private let heads = 8
   private let transformerLayers = 5
 
   init(checkpoint url: URL) throws {
-    let checkpoint = try TorchCheckpoint(contentsOf: url)
-    weights = checkpoint.state
-    let segment = checkpoint.kwargs["segment"]?.double ?? 7.8
+    let contents: (weights: [String: TorchCheckpoint.Tensor], sources: [String], segment: Double)
+    if url.pathExtension.lowercased() == "safetensors" {
+      let checkpoint = try SafeTensors(contentsOf: url)
+      contents = (checkpoint.state, checkpoint.sources, checkpoint.segment)
+    } else {
+      let checkpoint = try TorchCheckpoint(contentsOf: url)
+      let sources = checkpoint.kwargs["sources"]?.strings ?? Self.sources
+      contents = (checkpoint.state, sources, checkpoint.kwargs["segment"]?.double ?? 7.8)
+    }
+    weights = contents.weights
+    sourceNames = contents.sources
+    let segment = contents.segment
+    guard segment.isFinite, abs(segment - 7.8) < 0.00001,
+          sourceNames == StemSplitter.stemNames.map({ $0.lowercased() })
+            || sourceNames == StemSplitter.sixStemNames.map({ $0.lowercased() }) else {
+      throw TorchCheckpoint.CheckpointError.unreadable("unexpected HTDemucs sources or segment length")
+    }
     segmentLength = Int(segment * Self.sampleRate)
-    guard weights["encoder.0.conv.weight"] != nil, weights["crosstransformer.layers.4.linear2.weight"] != nil else {
+    transformerChannels = weights["crosstransformer.norm_in.weight"]?.shape.first ?? 0
+    hasChannelSamplers = weights["channel_upsampler.weight"] != nil
+    let frequencyOutputs = weights["decoder.3.conv_tr.weight"]?.shape.dropFirst().first ?? 0
+    let waveformOutputs = weights["tdecoder.3.conv_tr.weight"]?.shape.dropFirst().first ?? 0
+    guard weights["encoder.0.conv.weight"] != nil, weights["crosstransformer.layers.4.linear2.weight"] != nil,
+          sourceNames.count >= 2, frequencyOutputs == sourceNames.count * 4,
+          waveformOutputs == sourceNames.count * 2, transformerChannels == (hasChannelSamplers ? 512 : 384) else {
       throw TorchCheckpoint.CheckpointError.unreadable("not an HTDemucs model")
     }
   }
@@ -43,8 +65,8 @@ final class HTDemucs: @unchecked Sendable {
 
   // MARK: - Separation
 
-  /// Separates one segment (left and right, up to `segmentLength` samples): four sources,
-  /// each two channels, as long as the input.
+  /// Separates one segment (left and right, up to `segmentLength` samples): one stereo pair
+  /// per checkpoint source, as long as the input.
   func separate(left: [Float], right: [Float]) -> [[[Float]]] {
     let length = left.count
     let L = segmentLength
@@ -123,21 +145,25 @@ final class HTDemucs: @unchecked Sendable {
       savedT.append((xt, tChannels, tLength))
     }
 
-    // The transformer, between 384-channel bottlenecks widened to 512.
+    // Only the four-stem checkpoint widens the 384-channel bottleneck to 512.
     let bottleneck = channels
-    x = StemOps.pointwise(
-      x, channels: bottleneck, positions: rows * columns, weight: w("channel_upsampler.weight"), bias: w("channel_upsampler.bias"),
-      outChannels: transformerChannels)
-    xt = StemOps.pointwise(
-      xt, channels: bottleneck, positions: tLength, weight: w("channel_upsampler_t.weight"), bias: w("channel_upsampler_t.bias"),
-      outChannels: transformerChannels)
+    if hasChannelSamplers {
+      x = StemOps.pointwise(
+        x, channels: bottleneck, positions: rows * columns, weight: w("channel_upsampler.weight"), bias: w("channel_upsampler.bias"),
+        outChannels: transformerChannels)
+      xt = StemOps.pointwise(
+        xt, channels: bottleneck, positions: tLength, weight: w("channel_upsampler_t.weight"), bias: w("channel_upsampler_t.bias"),
+        outChannels: transformerChannels)
+    }
     (x, xt) = crossTransformer(x: x, rows: rows, columns: columns, xt: xt, length: tLength)
-    x = StemOps.pointwise(
-      x, channels: transformerChannels, positions: rows * columns, weight: w("channel_downsampler.weight"),
-      bias: w("channel_downsampler.bias"), outChannels: bottleneck)
-    xt = StemOps.pointwise(
-      xt, channels: transformerChannels, positions: tLength, weight: w("channel_downsampler_t.weight"),
-      bias: w("channel_downsampler_t.bias"), outChannels: bottleneck)
+    if hasChannelSamplers {
+      x = StemOps.pointwise(
+        x, channels: transformerChannels, positions: rows * columns, weight: w("channel_downsampler.weight"),
+        bias: w("channel_downsampler.bias"), outChannels: bottleneck)
+      xt = StemOps.pointwise(
+        xt, channels: transformerChannels, positions: tLength, weight: w("channel_downsampler_t.weight"),
+        bias: w("channel_downsampler_t.bias"), outChannels: bottleneck)
+    }
 
     // Decoders.
     for index in 0..<depth {
@@ -157,8 +183,8 @@ final class HTDemucs: @unchecked Sendable {
       tLength = decodedT.columns
     }
 
-    // The spectrogram branch's output: 4 sources × 2 channels × (re, im), back to audio.
-    let sourceCount = Self.sources.count
+    // The spectrogram branch's output: sources × 2 channels × (re, im), back to audio.
+    let sourceCount = sourceNames.count
     var output = [[[Float]]](repeating: [[Float]](repeating: [], count: 2), count: sourceCount)
     for s in 0..<sourceCount {
       for c in 0..<2 {
