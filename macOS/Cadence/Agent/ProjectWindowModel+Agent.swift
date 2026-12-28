@@ -218,7 +218,7 @@ extension ProjectWindowModel: AgentSession {
       throw AgentError.notPossible("The Music folder couldn't be found.")
     }
     let folder = music.appending(path: "Cadence/Bounces", directoryHint: .isDirectory)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try await AudioExportWriter.createFolder(folder)
     let stamp = Date().formatted(.verbatim("\(year: .defaultDigits)-\(month: .twoDigits)-\(day: .twoDigits) \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)).\(minute: .twoDigits).\(second: .twoDigits)", timeZone: .current, calendar: .current))
     let url = folder.appending(path: "\(exportFileName) \(stamp).\(settings.format.fileExtension)")
     let result = try await render(range, settings: settings, to: url)

@@ -235,7 +235,7 @@ To hear a single part, click **S** on its track header or mixer strip. Soloing a
 
 ### Exporting one separated WAV
 
-Right-click a stem track header, choose **Export Stem WAV…**, and pick a file in the Save dialog. You can export a muted stem. Cadence copies the separated WAV at its original quality, without channel effects, edits or fader changes. Your mix stays the same. The command appears for a track Cadence can match to a complete split with an available WAV. For processed tracks or a timeline range, use [Export All Tracks as Audio Files](09-library-bounce-files-settings.md#exporting-every-track-as-its-own-file).
+Right-click a stem track header, choose **Export Stem WAV…**, and pick a file in the Save dialog. You can export a muted stem. Cadence copies the separated WAV at its original quality, without channel effects, edits or fader changes. Your mix stays the same. While the control bar says **Exporting WAV…**, you can keep editing and listening. Wait for that message to clear before disconnecting the destination drive. If a split’s source WAV is missing, Cadence reports the error when you export. For processed tracks or a timeline range, use [Export All Tracks as Audio Files](09-library-bounce-files-settings.md#exporting-every-track-as-its-own-file).
 
 The separation runs entirely on your Mac. Cadence fetches and SHA-256 verifies both checkpoints during the build. Audio stays on this Mac.
 

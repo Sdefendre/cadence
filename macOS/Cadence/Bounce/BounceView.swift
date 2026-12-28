@@ -42,9 +42,16 @@ struct BounceView: View {
         .frame(minHeight: 120, alignment: .top)
       }
 
+      if let error = bounce.saveError {
+        Text(error).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+      }
       HStack {
         Spacer()
-        buttons
+        if bounce.isSaving {
+          ProgressView("Saving audio…").controlSize(.small)
+        } else {
+          buttons
+        }
       }
     }
     .padding(20)
@@ -52,6 +59,7 @@ struct BounceView: View {
     .accessibilityElement(children: .contain)
     .accessibilityLabel("Bounce")
     .accessibilityIdentifier("bounce")
+    .interactiveDismissDisabled(bounce.isSaving)
   }
 
   private var options: some View {
@@ -128,10 +136,10 @@ struct BounceView: View {
       Button("Cancel", role: .cancel) { bounce.cancel() }
         .keyboardShortcut(.cancelAction)
     case .finished, .finishedTracks:
-      Button(bounce.target == .mix ? "Bounce Again" : "Export Again") { bounce.phase = .options }
+      Button(bounce.target == .mix ? "Bounce Again" : "Export Again") { bounce.saveError = nil; bounce.phase = .options }
       Button("Discard", role: .cancel) { model.closeBounce() }
         .keyboardShortcut(.cancelAction)
-      Button("Save…") { model.saveBounce() }
+      Button("Save…") { Task { await model.saveBounce() } }
         .keyboardShortcut(.defaultAction)
     }
   }

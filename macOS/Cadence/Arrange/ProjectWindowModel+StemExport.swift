@@ -23,8 +23,7 @@ extension ProjectWindowModel {
           case .audio(let content) = region.content,
           let file = project.audioFile(withID: content.fileID),
           let source = document.url(for: file),
-          source.pathExtension.lowercased() == "wav",
-          FileManager.default.isReadableFile(atPath: source.path)
+          source.pathExtension.lowercased() == "wav"
     else {
       throw AgentError.notPossible("This separated stem’s WAV file is unavailable.")
     }
@@ -34,52 +33,32 @@ extension ProjectWindowModel {
   /// Copies the splitter's original WAV to a caller-chosen destination. Kept separate from the
   /// save panel so tests and other native controls can verify it without changing a project.
   /// A caller must explicitly opt into replacement after it has obtained confirmation.
-  func exportStem(_ trackID: Track.ID, to destination: URL, replacingExisting: Bool = false) throws {
+  func exportStem(_ trackID: Track.ID, to destination: URL, replacingExisting: Bool = false) async throws {
     guard destination.pathExtension.lowercased() == "wav" else {
       throw AgentError.notPossible("Export the stem as a WAV file.")
     }
     let source = try stemExportSource(for: trackID)
-    let files = FileManager.default
-    let exists = files.fileExists(atPath: destination.path)
-    if exists {
-      guard replacingExisting else { throw CocoaError(.fileWriteFileExists) }
-      // File identity also catches symlinks, hard links and case variants on APFS.
-      let identity = try destination.resourceValues(forKeys: [.fileResourceIdentifierKey, .isRegularFileKey])
-      guard identity.isRegularFile == true, let target = identity.fileResourceIdentifier else {
-        throw AgentError.notPossible("Choose a regular WAV file outside the project.")
-      }
-      for file in project.audioFiles {
-        guard let url = document.url(for: file), files.fileExists(atPath: url.path) else { continue }
-        let asset = try url.resourceValues(forKeys: [.fileResourceIdentifierKey])
-        guard !target.isEqual(asset.fileResourceIdentifier) else {
-          throw AgentError.notPossible("Choose a different file. This recording belongs to the project.")
-        }
-      }
-    }
-    let temporary = destination.deletingLastPathComponent().appending(path: ".\(UUID()).wav")
-    defer { try? files.removeItem(at: temporary) }
-    try files.copyItem(at: source, to: temporary)
-    if exists {
-      _ = try files.replaceItemAt(destination, withItemAt: temporary)
-    } else {
-      try files.moveItem(at: temporary, to: destination)
-    }
+    try await audioExportWriter.write(source, to: destination, replacingExisting: replacingExisting, protecting: projectAudioURLs)
   }
 
   /// Runs the native export interaction. `false` means the person cancelled the Save panel.
   /// Validation and writing errors are thrown so AI and UI callers can report the same failure.
   @discardableResult
-  func requestStemExport(_ trackID: Track.ID) throws -> Bool {
+  func requestStemExport(_ trackID: Track.ID) async throws -> Bool {
+    try Task.checkCancellation()
+    guard !isExportingStem else { throw AgentError.notPossible("A WAV export is already in progress.") }
     guard let track = project.track(withID: trackID) else {
       throw AgentError.notPossible("Select a separated stem track to export.")
     }
     _ = try stemExportSource(for: trackID)
+    isExportingStem = true
+    defer { isExportingStem = false }
     let panel = NSSavePanel()
     panel.allowedContentTypes = [.wav]
     panel.nameFieldStringValue = "\(track.name).wav"
     panel.canCreateDirectories = true
-    guard panel.runModal() == .OK, let destination = panel.url else { return false }
-    try exportStem(trackID, to: destination, replacingExisting: true)
+    guard let destination = await exportDestination(panel) else { return false }
+    try await exportStem(trackID, to: destination, replacingExisting: true)
     return true
   }
 
@@ -87,10 +66,14 @@ extension ProjectWindowModel {
   /// confirmation, then the source WAV is copied byte-for-byte.
   func showStemExporter(_ trackID: Track.ID) {
     guard let track = project.track(withID: trackID) else { return }
-    do {
-      _ = try requestStemExport(trackID)
-    } catch {
-      errorMessage = "“\(track.name)” couldn’t be exported: \(error.localizedDescription)"
+    Task {
+      do {
+        _ = try await requestStemExport(trackID)
+      } catch is CancellationError {
+        return
+      } catch {
+        errorMessage = "“\(track.name)” couldn’t be exported: \(error.localizedDescription)"
+      }
     }
   }
 }

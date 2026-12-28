@@ -143,6 +143,8 @@ final class ProjectWindowModel {
   var isShowingMIDIExporter = false
   /// The Bounce dialog, while it's open.
   var bounce: BounceModel?
+  var isExportingStem = false
+  @ObservationIgnored var audioExportWriter = AudioExportWriter()
   /// Whether File › Save as Template… is asking for a name.
   var isShowingSaveTemplate = false
   /// The Bounce in Place dialog, while it's open.
