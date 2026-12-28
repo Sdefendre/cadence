@@ -10,8 +10,9 @@ See LICENSE for the full terms and disclaimer of warranty.
 
 Modifications include the application identity, workspace and editing commands,
 the AI Producer interface, provider integrations and local credential storage,
-stem separation controls, documentation and tests. The original project type
+four- and six-stem separation controls and verified model-fetch script, AI proposal privacy and staging,
+documentation and tests. The original project type
 and serialized keys remain supported for compatibility.
 
-The HTDemucs model is fetched separately. Its terms are included in
-Cadence/StemModel/Demucs-LICENSE.txt.
+The four-stem HTDemucs and selected six-stem checkpoints are fetched separately and SHA-256 verified by
+Scripts/fetch-stem-model.sh. The Demucs terms are included in Cadence/StemModel/Demucs-LICENSE.txt.

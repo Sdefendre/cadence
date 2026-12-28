@@ -20,7 +20,7 @@ Type what you want and press Return, for example:
 - "Add a Drummer that plays every section"
 - "Put a reverb on the Piano track"
 
-AI Producer works in the song in front of you with the same tools an MCP agent uses. While it works, the panel shows what it is doing. Under each reply it lists the actions it took or proposes. Every change is one step called **Agent: …** in the Edit menu, so ⌘Z takes it back. Click the stop button to stop a request, and clear the conversation whenever you want a fresh start.
+AI Producer works in the song in front of you with the same tools an MCP agent uses. While it works, the panel shows what it is doing. Under each reply it lists the actions it took or proposes. Use ⌘Z to undo an edit. An approved batch appears as **AI Producer Edits** in the Edit menu. Click the stop button to stop a request, and clear the conversation whenever you want a fresh start.
 
 Apple Intelligence keeps the most recent exchange for a follow-up such as "make it louder." Name tracks and sections as they appear in the window when a request could be ambiguous.
 
@@ -28,15 +28,27 @@ Apple Intelligence keeps the most recent exchange for a follow-up such as "make 
 
 **Set a default on this Mac.** Select a provider and model, then click **Make Default**. New and reopened projects start with that selection. You can try other models in the current window without changing your default. To switch back to local processing, choose Apple Intelligence and click **Make Default** again.
 
-**Privacy:** Apple Intelligence and Qwen stay local. For ChatGPT and API providers, Cadence sends only your instruction and compact project metadata needed for the request. It does not send audio files, stems, local source paths, or your private API key file.
+**Privacy:** Apple Intelligence and Qwen stay local. For ChatGPT and API providers, Cadence sends your instruction exactly as you wrote it and a compact neutral project summary needed for the request. Project, recording and local-path names in that summary become aliases. Short IDs, positions, kinds and controls remain so a proposal can target the open project. It does not send audio files, stems, local source paths, or your private API key file.
 
 **Good to know:**
 
 - **Direct controls stay local.** Commands such as "Show mixer," "Mute vocals," "Split into stems and mute vocals," "Play," and "Undo" use Cadence controls without calling a provider.
-- **Review remote proposals.** Qwen, ChatGPT and API providers show their proposed tool calls. Click **Apply** to make the changes. A stale proposal cannot apply after the project or selection changes.
+- **Review remote proposals.** Qwen, ChatGPT and API providers show their proposed tool calls. Click **Apply** to make the changes. A multi-edit proposal runs against a staged copy first, then commits as one undo step only when every edit succeeds. A failure or stale proposal changes nothing.
+- **Keep transport and file work separate.** Ask separately for **Play**, **Stop**, **Undo**, **Redo**, **Save**, search, import, **Studio Action**, **Seek**, **Set Panel**, or **Bounce**. Cadence refuses to combine one of these with a multi-edit proposal, preventing a half-applied project change around an outside action.
 - **Check what happened.** The list under a reply shows the actions. Look and listen, then undo if it is not what you wanted.
 - **Keep keys private.** Cadence stores provider keys as mode-600 plaintext files under `~/Library/Application Support/Cadence Studio/Private/`. It does not use Keychain and never places a key in a project.
 - For bigger jobs (writing parts note by note, mixing a whole song, mastering and bouncing it), connect an agent over MCP as described below.
+
+## Separate and compare a recording
+
+Select an audio region and type **Split into six stems and mute vocals** for a local split including guitar and piano. **Split into stems and mute vocals** uses the four-stem model. Type **Original mix**, **Instrumental** or **All stems** to compare the existing split. These shortcuts work offline. For a proposal that includes more edits, try “Split this into six stems, mute the vocals and add two recording tracks.”
+
+The same tools are available to agents. The optional boolean arguments to `split_stems` default to false. Omit `region` for the selected clip. The `compare_stem_mix` tool accepts `original`, `instrumental` or `allStems` for `mode` and reuses existing tracks.
+
+```text
+/split_stems {"sixStems":true,"muteVocals":true}
+/compare_stem_mix {"mode":"original"}
+```
 
 ## Find and import recordings
 
@@ -48,9 +60,11 @@ Choose **Import**, **Download**, or type “Import 1” to use the first result.
 
 ### Set up a recording session with DeepSeek
 
-Select a full mix, choose OpenRouter’s DeepSeek 1214 model and ask “Split the track, mute the vocals and add new tracks.” Review the split and both **Create Track** actions together, then click **Apply** once. Cadence separates the mix on your Mac, mutes the original clip and vocal stem, and leaves drums, bass and other instruments playing.
+Select a full mix, choose OpenRouter’s DeepSeek 1214 model and ask “Split the track, mute the vocals and add new tracks.” Review the split and both **Create Track** actions together, then click **Apply** once. Cadence stages the complete plan, then separates the mix on your Mac, mutes the original clip and vocal stem, and leaves drums, bass and other instruments playing. The entire successful plan is one undo step; if any command cannot finish, no staged project edit is applied.
 
 When you ask for extra tracks without a number, DeepSeek defaults to proposing two. You can specify a different count, type or names in the same message.
+
+Ask for “Split into six stems” when you need guitar and piano in addition to drums, bass, other and vocals. For an already completed split, type **Original mix**, **Instrumental**, or **All stems** to switch the existing stack locally without running separation again or moving faders.
 
 ## What it is
 
@@ -163,4 +177,5 @@ You don't need to know this to use an agent, but it helps to read what it says:
 - **The frontmost window.** If you have several songs open, the agent works on the one in front. Bring the right one forward before asking.
 - **Plug-in windows.** If a plug-in's window is open while an agent changes the plug-in, close and reopen the window to see the new settings.
 - **What agents can't do yet**: record audio, edit audio regions in detail (Flex, takes, comping), freeze tracks, or import files from outside your sound libraries. Ask them to tell you when you need to do something by hand.
+- **MCP is unchanged.** The separate-request and staged-proposal rules above apply to AI Producer’s reviewed remote proposals. An MCP client continues to call Cadence tools individually, with its normal tool result and undo behavior.
 - **Measurements aren't ears.** Analyze Mix tells an agent where a mix stands against a typical master, which is a good guide, not a verdict. Trust your ears.

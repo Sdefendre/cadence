@@ -38,6 +38,11 @@ struct TorchCheckpoint {
     case storage(key: String, type: String)
 
     var string: String? { if case .string(let text) = self { text } else { nil } }
+    var strings: [String]? {
+      guard case .list(let values) = self else { return nil }
+      let strings = values.compactMap(\.string)
+      return strings.count == values.count ? strings : nil
+    }
     var int: Int? {
       switch self {
       case .int(let value): value

@@ -199,27 +199,41 @@ Each piece plays the same part of the recording it did before; nothing moves. Fl
 
 ### Splitting a recording into stems
 
-The **Stem Splitter** separates a recording of a whole song, or of a band, into four parts:
+Use **Stem Splitter** on a recording of a whole song or band. The default **4 stems** setting creates these tracks.
 
 - **Drums**: the drum kit and other percussion.
 - **Bass**: the bass instrument.
 - **Vocals**: singing and speech.
 - **Other**: everything else, such as guitars, keys and synths.
 
+With **6 stems**, Cadence also makes **Guitar** and **Piano** tracks. Guitar and piano can still bleed into **Other** or one another.
+
 Use it to remix a song, practise along with one part removed, sample a drum break, or turn a part down in a recording you can't re-record.
 
 1. Select one audio region.
 2. Choose **Track › Split into Stems…**.
-3. Leave **Mute the original region** on (so the stems play instead), or turn it off. Then click **Split**.
-4. A progress bar shows how far it has got; **Cancel** stops it. A three-minute song takes a minute or two.
+3. Choose **4 stems** or **6 stems**. Leave **Mute the original region** on (so the stems play instead), or turn it off. Turn on **Mute the vocal track** when you want an instrumental starting point. Then click **Split**.
+4. Watch the progress bar or click **Cancel** to stop. Longer recordings take more time.
 
-When it's done, a folder stack named after the region appears below its track. It holds four new audio tracks, one per stem, each with a region where the original was. Undo removes them all in one step. Each stem is a full-quality audio file in the song, so you can edit, mix, process and bounce it like any recording.
+When it's done, a folder stack named after the region appears below its track. It holds four or six new audio tracks, one per stem, each with a region where the original was. Undo removes them all in one step. Each stem is a full-quality audio file in the song, so you can edit, mix, process and bounce it like any recording.
 
-The separation runs entirely on your Mac, using Meta's open HTDemucs model (included with the app). Nothing is sent anywhere.
+### Comparing a split
+
+After a complete split, the left side of the track header replaces its **Tracks** label with three one-click comparison controls. Narrow track headers show waveform, muted microphone and stack icons with hover help.
+
+| Choice | What Cadence changes |
+| --- | --- |
+| **Original** | Unmutes the source region and mutes its stem tracks. |
+| **Instrumental** | Mutes the source region and the vocal stem. The other stems play. |
+| **All Stems** | Mutes the source region and plays every stem. |
+
+Select the original region or any stem to identify the stack. If a small project has exactly one complete split, the controls also find it without a selection. Cadence does not split again, alter faders, effects, solo state, or unrelated tracks. It also respects a mute or solo you already set on the source track or stack, so a comparison can remain silent until you clear that mix control. The controls stay hidden when more than one matching complete stack would make the choice ambiguous. Each comparison is one undo step.
+
+The separation runs entirely on your Mac. Cadence fetches and SHA-256 verifies both checkpoints during the build. Audio stays on this Mac.
 
 > Note: Separation is very good but not perfect. Expect a little of the other parts in each stem, especially on dense mixes. Reverb and effects are usually split along with the instrument they're on.
 
-*Visual reference: The Stem Splitter dialog.*
+![Cadence showing the six separated tracks and the Instrumental comparison](../../../media/cadence-stems.png)
 
 ### The Audio File Editor
 

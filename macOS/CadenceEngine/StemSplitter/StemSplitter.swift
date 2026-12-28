@@ -6,13 +6,14 @@
 import AVFAudio
 import Foundation
 
-/// Splits a recording into stems (drums, bass, other, vocals) with HTDemucs, as Logic's Stem
+/// Splits a recording into four or six stems with HTDemucs, as Logic's Stem
 /// Splitter does: the audio at 44.1 kHz stereo, in 7.8-second segments overlapping by a
 /// quarter and cross-faded (as Demucs's `apply_model`), each stem written to its own file at
 /// the recording's own rate.
 public enum StemSplitter {
   /// The stems, in the order the model gives them.
   public static let stemNames = ["Drums", "Bass", "Other", "Vocals"]
+  public static let sixStemNames = ["Drums", "Bass", "Other", "Vocals", "Guitar", "Piano"]
 
   public enum SplitError: LocalizedError {
     case noModel
@@ -75,7 +76,7 @@ public enum StemSplitter {
       return all.map { $0 / maximum }
     }()
     var sums = [Float](repeating: 0, count: length)
-    var stems = [[[Float]]](repeating: [[Float]](repeating: [Float](repeating: 0, count: length), count: 2), count: HTDemucs.sources.count)
+    var stems = [[[Float]]](repeating: [[Float]](repeating: [Float](repeating: 0, count: length), count: 2), count: model.sourceNames.count)
     let offsets = Array(Swift.stride(from: 0, to: length, by: stride))
     for (index, offset) in offsets.enumerated() {
       try Task.checkCancellation()
@@ -100,8 +101,9 @@ public enum StemSplitter {
     // Each stem to a file, back at the recording's rate.
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     var written: [Stem] = []
-    for (s, name) in stemNames.enumerated() {
+    for (s, rawName) in model.sourceNames.enumerated() {
       try Task.checkCancellation()
+      let name = rawName.prefix(1).uppercased() + String(rawName.dropFirst())
       let destination = folder.appending(path: "\(baseName) – \(name).wav")
       try write(left: stems[s][0], right: stems[s][1], rate: HTDemucs.sampleRate, as: originalRate, to: destination)
       written.append(Stem(name: name, url: destination))

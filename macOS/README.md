@@ -4,7 +4,7 @@ Cadence is the full macOS music workstation in this repository. License and sour
 
 ## What is included
 
-The app provides the arrange window, piano roll, real-time mixer, recording and takes, Audio Unit instruments and effects, loop and sound libraries, Flex and Smart Tempo editing, bounces, project templates, an MCP server, and local four-stem separation. The AI Producer is open by default at the right edge. It can inspect the selection and workspace, create and edit tracks and regions, control playback and panels, operate mixer and effects, work with markers and sections, start supported file operations, run local stem separation, mute vocals, set clip gain and fades, and perform supported editor and transport actions. All app edits use the same undo system as the interface.
+The app provides the arrange window, piano roll, real-time mixer, recording and takes, Audio Unit instruments and effects, loop and sound libraries, Flex and Smart Tempo editing, bounces, project templates, an MCP server, and local four- or six-stem separation. The AI Producer is open by default at the right edge. It can inspect the selection and workspace, create and edit tracks and regions, control playback and panels, operate mixer and effects, work with markers and sections, start supported file operations, run local stem separation and stem comparison, mute vocals, set clip gain and fades, and perform supported editor and transport actions. All app edits use the same undo system as the interface.
 
 AI Producer's Tool menu is also a visible list of the tools it can call. Some actions still deliberately show a standard macOS file chooser or require hardware permissions, such as choosing a source recording or microphone.
 
@@ -14,7 +14,7 @@ Choose the provider button in the chat composer. Click **Make Default** to remem
 
 <img src="../media/cadence-producer-default.png" alt="AI Producer model settings with the Make Default button" width="347">
 
-Selecting a provider sends nothing. A model refresh requests a catalog. Online recording searches send the query to Internet Archive. Sending an instruction shares the instruction and compact project metadata, such as track names, selection, tempo, and arrangement. It does not upload audio files, stems, source paths, or the private key file.
+Selecting a provider sends nothing. A model refresh requests a catalog. Online recording searches send the query to Internet Archive. Sending an instruction sends the instruction exactly as typed and a neutral compact project summary: project, recording and local-path names are aliases, while short IDs, positions, kinds and controls remain available for a proposal. It does not upload audio files, stems, source paths, or the private key file. This applies to ChatGPT, Qwen and connected providers. Qwen’s endpoint remains local.
 
 | Provider | Connection |
 | --- | --- |
@@ -25,7 +25,7 @@ Selecting a provider sends nothing. A model refresh requests a catalog. Online r
 | OpenAI | Uses an OpenAI API key and the Responses API. API usage and pricing apply. |
 | Grok | Uses an xAI API key and the Responses API. API usage and pricing apply. |
 
-Qwen, ChatGPT, OpenRouter, OpenAI, and Grok return a proposed set of tool calls for review. Use **Apply** to make those changes. Direct chat shortcuts such as “Show mixer,” “Mute vocals,” “Split into stems and mute vocals,” “Play,” and “Undo” stay local and work without a model request.
+Qwen, ChatGPT, OpenRouter, OpenAI, and Grok return a proposed set of tool calls for review. A multi-edit proposal is evaluated against a staged project and, if every step succeeds and the live project is still current, commits as one undoable edit. Otherwise it makes no change. **Play**, **Stop**, **Undo**, **Redo**, **Save**, search, import, **Studio Action**, **Seek**, **Set Panel**, and **Bounce** must each be requested separately from a multi-edit proposal. Direct chat shortcuts such as “Show mixer,” “Mute vocals,” “Split into stems and mute vocals,” “Original mix,” “Instrumental,” “All stems,” “Play,” and “Undo” stay local and work without a model request. This proposal rule does not change MCP’s existing one-tool-call-at-a-time behavior.
 
 ## Local API keys
 
@@ -43,7 +43,7 @@ Open [Cadence.xcodeproj](Cadence.xcodeproj) in Xcode 27.3 or later, select the *
 
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-zsh Scripts/fetch-stem-model.sh
+zsh Scripts/fetch-stem-model.sh # fetches and SHA-256 verifies both 4- and 6-stem models
 xcodebuild -project Cadence.xcodeproj -scheme Cadence -configuration Release \
   -derivedDataPath ./DerivedData -destination 'platform=macOS,arch=arm64' \
   CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= build
@@ -58,7 +58,7 @@ The app target is a hardened standard macOS app and runs outside the App Sandbox
 
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-zsh Scripts/fetch-stem-model.sh
+zsh Scripts/fetch-stem-model.sh # fetches and SHA-256 verifies both 4- and 6-stem models
 xcodebuild -project Cadence.xcodeproj -scheme Cadence -configuration Debug \
   -destination 'platform=macOS,arch=arm64' \
   CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \

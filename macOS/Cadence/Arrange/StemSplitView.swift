@@ -15,6 +15,10 @@ final class StemSplitModel {
   let regionID: Region.ID
   var mutesOriginal = true
   var muteVocals = false
+  var sixStems = false
+  var modelURL: URL? {
+    sixStems ? Bundle.main.url(forResource: "htdemucs_6s", withExtension: "safetensors") : ProjectWindowModel.stemModelURL
+  }
   var createdTracks: [Track] = []
   var progress: Double?
   @ObservationIgnored var task: Task<Void, Never>?
@@ -51,7 +55,7 @@ extension ProjectWindowModel {
     stemSplit = nil
   }
 
-  /// Splits the region's recording (the part it plays) into drums, bass, other and vocals,
+  /// Splits the region’s recording into four or six stems,
   /// each on a new track in a folder stack below. Returns the work, for tests to wait on.
   @discardableResult
   func startStemSplit() -> Task<Void, Never>? {
@@ -64,6 +68,7 @@ extension ProjectWindowModel {
     let frames = Int64(seconds * file.sampleRate)
     let mutesOriginal = dialog.mutesOriginal
     let muteVocals = dialog.muteVocals
+    let modelURL = dialog.modelURL
     let originalTempo = project.tempoMap
     let trackName = project.tracks.first { $0.regions.contains { $0.id == region.id } }?.name ?? region.name
     dialog.progress = 0
@@ -73,7 +78,7 @@ extension ProjectWindowModel {
       do {
         let worker = Task.detached(priority: .userInitiated) {
           try await StemSplitter.split(
-            fileAt: url, startFrame: content.fileStartFrame, frames: frames, model: ProjectWindowModel.stemModelURL, into: folder,
+            fileAt: url, startFrame: content.fileStartFrame, frames: frames, model: modelURL, into: folder,
             baseName: region.name
           ) { progress in Task { @MainActor in dialog?.progress = progress } }
         }
@@ -115,8 +120,7 @@ extension ProjectWindowModel {
   }
 }
 
-/// Logic's Stem Splitter: splits a recording into drums, bass, vocals and everything else,
-/// on this Mac.
+/// Chooses the local separation model and shows progress until all stems are ready.
 struct StemSplitView: View {
   let model: ProjectWindowModel
   @Bindable var dialog: StemSplitModel
@@ -130,19 +134,26 @@ struct StemSplitView: View {
           ProgressView(value: progress)
           Text(progress < 0.03 ? "Loading the model…" : "Separating… \(Int(progress * 100)) %")
             .font(.callout).foregroundStyle(.secondary).monospacedDigit()
-          Text("This runs on this Mac and takes about a minute for a three-minute song.")
+          Text("Separation runs on this Mac. Longer recordings take more time.")
             .font(.caption).foregroundStyle(.secondary)
         }
         .frame(minHeight: 110)
       } else {
-        Text("Separates the recording into Drums, Bass, Other and Vocals, each on its own new track in a folder stack below this one. It runs on this Mac; nothing is sent anywhere.")
+        Picker("Separation", selection: $dialog.sixStems) {
+          Text("4 stems").tag(false)
+          Text("6 stems").tag(true)
+        }
+        .pickerStyle(.segmented)
+        Text(dialog.sixStems
+             ? "Separate drums, bass, vocals, guitar, piano and other sounds on this Mac. Guitar and piano can bleed into other tracks."
+             : "Separate drums, bass, vocals and other sounds on this Mac. Each stem gets its own editable track.")
           .font(.callout)
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
         Toggle("Mute the original region", isOn: $dialog.mutesOriginal)
           .help("Mutes the region you split, so the stems play instead. Unmute it to compare.")
         Toggle("Mute the vocal track", isOn: $dialog.muteVocals)
-        if ProjectWindowModel.stemModelURL == nil {
+        if dialog.modelURL == nil {
           Label("The Stem Splitter's model isn't installed with this copy of the app.", systemImage: "exclamationmark.triangle")
             .foregroundStyle(.orange)
             .font(.callout)
@@ -155,7 +166,7 @@ struct StemSplitView: View {
         if dialog.progress == nil {
           Button("Split") { model.startStemSplit() }
             .keyboardShortcut(.defaultAction)
-            .disabled(ProjectWindowModel.stemModelURL == nil)
+            .disabled(dialog.modelURL == nil)
         }
       }
     }

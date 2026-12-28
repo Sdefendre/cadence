@@ -12,7 +12,8 @@ public protocol StudioSession: AgentSession {
   func selectTracks(_ tracks: [Track.ID], regions: [Region.ID])
   func seek(to position: Tick)
   func runStudioAction(_ action: StudioAction) async throws
-  func splitRecording(_ regionID: Region.ID?, muteVocals: Bool) async throws -> [Track]
+  func splitRecording(_ regionID: Region.ID?, muteVocals: Bool, sixStems: Bool) async throws -> [Track]
+  func compareStemMix(_ mode: StemMixMode) throws
 }
 
 public enum StudioPanel: String, CaseIterable, Sendable {
@@ -57,7 +58,7 @@ extension AgentToolbox {
   ]
 
   static let studioTools: [AgentTool] = [
-    workspace, setPanel, selectItems, seek, studioAction, splitStems, audioEnvelope
+    workspace, setPanel, selectItems, seek, studioAction, splitStems, compareStemMix, audioEnvelope
   ]
 
   private static func studio(_ session: any AgentSession) throws -> any StudioSession {
@@ -142,12 +143,28 @@ extension AgentToolbox {
 
   static let splitStems = AgentTool(
     name: "split_stems", title: "Split into Stems",
-    description: "Separates the selected audio region into drums, bass, other and vocals locally and mutes the original. Set muteVocals to make a backing track.",
-    properties: ["region": Schema.region, "muteVocals": Schema.boolean("Mute the new vocal channel, leaving it editable.") ]
+    description: "Split one recording locally into drums, bass, other and vocals. Mutes the original. For six stems set sixStems to true.",
+    properties: [
+      "region": Schema.region,
+      "muteVocals": Schema.boolean("Mute the new vocal channel, leaving it editable."),
+      "sixStems": Schema.boolean("Separate guitar and piano too. Defaults to false for a four-stem split.")
+    ]
   ) { args, session in
     let region = try args.has("region") ? args.region("region", in: session.project).id : nil
-    let tracks = try await studio(session).splitRecording(region, muteVocals: args.optionalBool("muteVocals") ?? false)
+    let tracks = try await studio(session).splitRecording(
+      region, muteVocals: args.has("muteVocals") ? args.bool("muteVocals") : false,
+      sixStems: args.has("sixStems") ? args.bool("sixStems") : false)
     return ["stems": .array(tracks.map { AgentDescriptions.track($0, in: session.project) })]
+  }
+
+  static let compareStemMix = AgentTool(
+    name: "compare_stem_mix", title: "Compare Stem Mix",
+    description: "Switch an existing split to the original recording, instrumental (no vocals) or all stems, without separating again or moving faders.",
+    properties: ["mode": Schema.choice(StemMixMode.allCases.map(\.rawValue), "Mix to hear.")], required: ["mode"]
+  ) { args, session in
+    let mode = try args.choice("mode", StemMixMode.self)
+    try studio(session).compareStemMix(mode)
+    return ["mode": .string(mode.rawValue)]
   }
 
   static let audioEnvelope = AgentTool(

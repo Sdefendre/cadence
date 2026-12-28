@@ -12,7 +12,10 @@ import Testing
 @Suite(.serialized)
 struct ShowcaseRenderTests {
   @Test func renderWorkstationAndPianoRoll() async throws {
-    for (scene, fileName) in [(ManualDemo.Scene.overview, "cadence-workstation"), (.pianoRoll, "cadence-piano-roll")] {
+    for (scene, fileName) in [
+      (ManualDemo.Scene.overview, "cadence-workstation"), (.pianoRoll, "cadence-piano-roll"),
+      (.overview, "cadence-stems")
+    ] {
       let model = ProjectWindowModel(document: CadenceDocument(project: Project()))
       let size = CGSize(width: 1920, height: 1200)
       let originalWidth = model.headerWidth
@@ -36,7 +39,9 @@ struct ShowcaseRenderTests {
       host.layoutSubtreeIfNeeded()
       await ManualDemo.setUp(model, for: scene)
       try #require(model.errorMessage == nil)
-      if scene == .overview {
+      if fileName == "cadence-stems" {
+        try await showSeparatedDemo(model)
+      } else if scene == .overview {
         model.bottomPane = nil
         model.paneHeights[.mixer] = 610
         model.assistant.draft = "Mute vocals"
@@ -67,6 +72,35 @@ struct ShowcaseRenderTests {
       try png.write(to: destination, options: .atomic)
       print("SHOWCASESHOT \(fileName): \(destination.path)")
     }
+  }
+
+  /// Render the built-in demo only. This is the same import, local AI shortcut and
+  /// six-source separation a user would run, with no network or personal recordings.
+  private func showSeparatedDemo(_ model: ProjectWindowModel) async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let url = folder.appending(path: "After Hours.wav")
+    let bouncer = ProjectBouncer(project: model.project) { [weak document = model.document] file in document?.url(for: file) }
+    let settings = BounceSettings(format: .wav, bitDepth: .twentyFour, sampleRate: 44_100, includeTail: false)
+    _ = try await bouncer.bounce(.zero..<Tick.quarterNotes(32), settings: settings, to: url)
+    model.document.editor.load(Project())
+    model.projectDidChange()
+    model.bottomPane = nil
+    model.pointsPerQuarterNote = 28
+    model.trackHeight = 92
+    try await model.addLibraryTrack(url, action: "Import")
+    for prompt in ["Split into six stems and mute vocals", "Switch to all stems", "Switch to instrumental"] {
+      let shortcut = try ProducerCommand.parse(prompt, in: model)
+      try #require(shortcut != nil)
+      model.assistant.draft = prompt
+      model.assistant.send(in: model)
+      while model.assistant.isResponding { try await Task.sleep(for: .milliseconds(50)) }
+      try #require(model.assistant.messages.last?.role == .assistant)
+    }
+    let source = try #require(model.stemComparisonTarget)
+    #expect(CompareStemMix.currentMode(for: source, in: model.project) == .instrumental)
+    #expect(model.project.audioFiles.count == 7)
   }
 }
 #endif

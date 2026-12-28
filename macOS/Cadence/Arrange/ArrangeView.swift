@@ -151,9 +151,13 @@ private struct CornerView: View {
       .fixedSize()
       .help("New Track")
       .accessibilityLabel("New Track")
-      Text("Tracks")
-        .font(Theme.font(11, weight: .semibold))
-        .foregroundStyle(Theme.secondaryText)
+      if let source = model.stemComparisonTarget {
+        StemComparisonButtons(model: model, source: source)
+      } else {
+        Text("Tracks")
+          .font(Theme.font(11, weight: .semibold))
+          .foregroundStyle(Theme.secondaryText)
+      }
       Spacer()
       SnapButton()
       ToolButton(model: model)
@@ -162,6 +166,53 @@ private struct CornerView: View {
     .frame(height: ProjectWindowModel.Layout.rulerHeight)
     .overlay(alignment: .bottom) {
       Rectangle().fill(Theme.separator).frame(height: 1)
+    }
+  }
+}
+
+/// Keep the three mixes one click away even at the narrowest track header width.
+private struct StemComparisonButtons: View {
+  let model: ProjectWindowModel
+  let source: Region.ID
+
+  var body: some View {
+    let current = CompareStemMix.currentMode(for: source, in: model.project)
+    HStack(spacing: 2) {
+      ForEach(StemMixMode.allCases, id: \.self) { mode in
+        Button {
+          do {
+            try model.compareStemMix(mode)
+          } catch {
+            model.errorMessage = error.localizedDescription
+          }
+        } label: {
+          Group {
+            if model.headerWidth >= 294 {
+              Text(mode.displayName).padding(.horizontal, 5)
+            } else {
+              Image(systemName: icon(mode)).frame(width: 22)
+            }
+          }
+          .font(Theme.font(10, weight: .semibold))
+          .foregroundStyle(current == mode ? Theme.accent : Theme.text)
+          .frame(height: 20)
+          .background(current == mode ? Theme.accent.opacity(0.16) : Theme.raised, in: .rect(cornerRadius: 4))
+        }
+        .buttonStyle(.plain)
+        .help("Compare \(mode.displayName)")
+        .accessibilityLabel(mode.displayName)
+        .accessibilityAddTraits(current == mode ? .isSelected : [])
+        .accessibilityIdentifier("stem-comparison-\(mode.rawValue)")
+      }
+    }
+    .fixedSize()
+  }
+
+  private func icon(_ mode: StemMixMode) -> String {
+    switch mode {
+    case .original: "waveform"
+    case .instrumental: "mic.slash"
+    case .allStems: "square.stack.3d.up"
     }
   }
 }
