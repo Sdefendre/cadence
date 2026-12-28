@@ -140,6 +140,17 @@ extension ProjectWindowModel {
     perform(SetGroupedChannelStrip(trackID, to: channel, actionName: actionName))
   }
 
+  /// Soloing a stem should make it audible even when Instrumental had muted it. Ordinary
+  /// tracks preserve their mute state, as does an explicit mute operation from an agent.
+  func setSolo(_ trackID: Track.ID, isSoloed: Bool) {
+    guard let track = project.track(withID: trackID) else { return }
+    let unmuteStem = isSoloed && track.channel.isMuted && CompareStemMix.stemInfo(for: trackID, in: project) != nil
+    setChannel(trackID, actionName: "Solo") {
+      $0.isSoloed = isSoloed
+      if unmuteStem { $0.isMuted = false }
+    }
+  }
+
   // MARK: - Mixer groups
 
   /// Groups the selected tracks (and `trackID`) in a new group, as Logic's Group slot does.

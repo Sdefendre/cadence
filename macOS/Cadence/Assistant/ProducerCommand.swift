@@ -123,8 +123,13 @@ struct ProducerCommand: Equatable {
       if (flag == "solo" ? track.channel.isSoloed : track.channel.isMuted) == value {
         throw AgentError.notPossible("“\(track.name)” already has \(flag) \(value ? "on" : "off").")
       }
+      var arguments: [String: AgentValue] = ["track": .string(track.id.uuidString), flag: .bool(value)]
+      // A muted split stem cannot be heard when it is soloed. Keep ordinary tracks untouched.
+      if flag == "solo", value, track.channel.isMuted, CompareStemMix.stemInfo(for: track.id, in: window.project) != nil {
+        arguments["mute"] = false
+      }
       return ProducerCommand(
-        name: "update_track", arguments: ["track": .string(track.id.uuidString), flag: .bool(value)],
+        name: "update_track", arguments: arguments,
         reply: "\(flag.capitalized) \(value ? "on" : "off") for “\(track.name)”.")
     }
     return nil

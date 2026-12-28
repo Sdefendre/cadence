@@ -267,7 +267,7 @@ private struct TrackHeaderView: View, Equatable {
         }
         .help("Mute")
         ChannelButton(label: "S", accessibilityName: "Solo", isOn: track.channel.isSoloed, onColor: Theme.solo) {
-          setChannel(\.isSoloed, !track.channel.isSoloed, actionName: "Solo")
+          model.setSolo(track.id, isSoloed: !track.channel.isSoloed)
         }
         .help("Solo")
         if track.kind == .audio {

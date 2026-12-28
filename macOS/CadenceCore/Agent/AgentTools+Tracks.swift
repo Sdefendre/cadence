@@ -57,8 +57,17 @@ extension AgentToolbox {
     let original = try arguments.track("track", in: session.project)
     var track = original
     try applySettings(arguments, to: &track, session: session)
-    if let mute = try arguments.optionalBool("mute") { track.channel.isMuted = mute }
-    if let solo = try arguments.optionalBool("solo") { track.channel.isSoloed = solo }
+    let requestedMute = try arguments.optionalBool("mute")
+    if let requestedMute { track.channel.isMuted = requestedMute }
+    if let solo = try arguments.optionalBool("solo") {
+      track.channel.isSoloed = solo
+      // An agent's direct update_track call follows the mixer behavior for real split stems.
+      // An explicit mute always wins, and ordinary muted tracks stay muted while soloed.
+      if solo, requestedMute == nil, original.channel.isMuted,
+         CompareStemMix.stemInfo(for: track.id, in: session.project) != nil {
+        track.channel.isMuted = false
+      }
+    }
     var commands: [any EditCommand] = []
     if let armed = try arguments.optionalBool("armed"), armed != original.isRecordArmed {
       commands.append(SetRecordArmed(track.id, isArmed: armed))
