@@ -40,6 +40,15 @@ struct BounceTests {
     #expect(plan.duration == 8)
   }
 
+  @Test func defaultsPreserveWAVHeadroomAndRespectOtherFormats() {
+    let settings = BounceSettings()
+    #expect(settings.format == .wav)
+    #expect(settings.effectiveBitDepth == .thirtyTwoFloat)
+    #expect(!settings.normalize && !settings.usesDither)
+    #expect(BounceSettings(format: .aiff).effectiveBitDepth == .twentyFour)
+    #expect(BounceSettings(format: .m4a).effectiveBitDepth == nil)
+  }
+
   @Test func formatsOnlyOfferBitDepthsTheyCanStore() {
     #expect(BounceSettings(format: .wav, bitDepth: .thirtyTwoFloat).effectiveBitDepth == .thirtyTwoFloat)
     #expect(BounceSettings(format: .aiff, bitDepth: .thirtyTwoFloat).effectiveBitDepth == .twentyFour)

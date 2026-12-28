@@ -57,7 +57,7 @@ public struct BounceSettings: Codable, Sendable, Equatable {
   public var includeTail: Bool
 
   public init(
-    format: FileFormat = .wav, bitDepth: BitDepth = .twentyFour, sampleRate: Double = 48_000,
+    format: FileFormat = .wav, bitDepth: BitDepth = .thirtyTwoFloat, sampleRate: Double = 48_000,
     normalize: Bool = false, includeTail: Bool = true
   ) {
     self.format = format

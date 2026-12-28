@@ -27,6 +27,8 @@ final class BounceModel {
     case mix, allTracks
   }
 
+  /// Pass nil for a transient render that should neither read nor change saved choices.
+  private let defaults: UserDefaults?
   private static let settingsKey = "BounceSettings"
   private static let trackOptionsKey = "ExportTracksOptions"
 
@@ -35,7 +37,7 @@ final class BounceModel {
   var saveError: String?
   /// The last settings used, remembered between bounces and launches.
   var settings: BounceSettings {
-    didSet { UserDefaults.standard.set(try? JSONEncoder().encode(settings), forKey: Self.settingsKey) }
+    didSet { defaults?.set(try? JSONEncoder().encode(settings), forKey: Self.settingsKey) }
   }
   /// While the bounce waits for flexed regions to finish processing, before rendering.
   var isWaitingForFlex = false
@@ -43,16 +45,17 @@ final class BounceModel {
   let target: Target
   /// What each track's file keeps of its channel strip, for Export All Tracks.
   var trackOptions: TrackRenderOptions {
-    didSet { UserDefaults.standard.set(try? JSONEncoder().encode(trackOptions), forKey: Self.trackOptionsKey) }
+    didSet { defaults?.set(try? JSONEncoder().encode(trackOptions), forKey: Self.trackOptionsKey) }
   }
   @ObservationIgnored private(set) var task: Task<Void, Never>?
 
-  init(range: Range<Tick>, target: Target = .mix) {
+  init(range: Range<Tick>, target: Target = .mix, defaults: UserDefaults? = .standard) {
+    self.defaults = defaults
     self.range = range
     self.target = target
-    settings = UserDefaults.standard.data(forKey: Self.settingsKey)
+    settings = defaults?.data(forKey: Self.settingsKey)
       .flatMap { try? JSONDecoder().decode(BounceSettings.self, from: $0) } ?? BounceSettings()
-    trackOptions = UserDefaults.standard.data(forKey: Self.trackOptionsKey)
+    trackOptions = defaults?.data(forKey: Self.trackOptionsKey)
       .flatMap { try? JSONDecoder().decode(TrackRenderOptions.self, from: $0) } ?? TrackRenderOptions(includesVolumeAndPan: true)
   }
 
@@ -140,26 +143,26 @@ final class BounceModel {
 
 extension ProjectWindowModel {
   /// Opens the Bounce dialog, stopping playback first.
-  func showBounce() {
+  func showBounce(defaults: UserDefaults? = .standard) {
     guard bounce?.isSaving != true else { return }
     guard let range = project.bounceRange else {
       errorMessage = BounceError.nothingToBounce.localizedDescription
       return
     }
     engine.stop()
-    bounce = BounceModel(range: range)
+    bounce = BounceModel(range: range, defaults: defaults)
   }
 
   /// File › Export All Tracks as Audio Files (⇧⌘E): the Bounce dialog, making a file of each
   /// track on its own.
-  func showExportAllTracks() {
+  func showExportAllTracks(defaults: UserDefaults? = .standard) {
     guard bounce?.isSaving != true else { return }
     guard let range = project.bounceRange else {
       errorMessage = BounceError.nothingToBounce.localizedDescription
       return
     }
     engine.stop()
-    bounce = BounceModel(range: range, target: .allTracks)
+    bounce = BounceModel(range: range, target: .allTracks, defaults: defaults)
   }
 
   func startBounce() {

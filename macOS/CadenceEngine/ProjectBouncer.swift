@@ -15,7 +15,7 @@ public struct BounceResult: Sendable {
   public var duration: Double
   /// The loudest sample of the mix before normalizing, in dBFS.
   public var peakDecibels: Double
-  /// The mix went over full scale and the file was not normalized, so it has clipped.
+  /// Floating-point WAVE preserves over-range samples. Integer PCM clips them.
   public var isClipped: Bool
 }
 
@@ -145,7 +145,7 @@ public final class ProjectBouncer {
       url: url,
       duration: Double(mix.frameCount) / settings.effectiveSampleRate,
       peakDecibels: mix.peak > 0 ? Double(20 * log10(mix.peak)) : -.infinity,
-      isClipped: !settings.normalize && mix.peak > 1)
+      isClipped: !settings.normalize && mix.peak > 1 && settings.effectiveBitDepth != .thirtyTwoFloat)
   }
 
   // MARK: - Mastering

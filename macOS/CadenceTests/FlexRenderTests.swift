@@ -110,7 +110,7 @@ struct FlexRenderTests {
     let (window, regionID) = try await flexedWindow(mode: .rhythmic, waitingForRenders: false)
     defer { window.engine.shutDown() }
     #expect(window.flexProcessingRegionIDs == [regionID], "The region shows it's processing")
-    window.showBounce()
+    window.showBounce(defaults: nil)
     let bounce = try #require(window.bounce)
     bounce.settings = BounceSettings(bitDepth: .thirtyTwoFloat, includeTail: false)
     window.startBounce()
@@ -123,7 +123,6 @@ struct FlexRenderTests {
     let moved = try #require(try onset(in: url, after: 1))
     #expect(abs(moved - 1.75) < 0.03, "The flexed hit is heard at \(moved) s, not where it was recorded")
     #expect(window.flexProcessingRegionIDs.isEmpty)
-    bounce.settings = BounceSettings()
     window.closeBounce()
   }
 }
