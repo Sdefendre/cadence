@@ -343,7 +343,8 @@ final class AssistantModel {
       Choose the fewest tools (one to three) a music app's assistant needs to do the person's \
       request. It already knows the song's tracks, sections and tempo. Prefer one tool that does \
       the whole job: add_drummer, add_session_player and add_loop make their own tracks.
-      Use export_stem to save one separated WAV. Use studio_action for other exports, recording, importing, Flex, zoom and editing tools. Use set_panel for the mixer or editors.
+      Use add_effect to put reverb, delay, compression or another new effect on a track. Use set_effect to adjust an existing effect.
+      Use export_stem to save one separated track as a WAV. Use studio_action for other exports, recording, importing, Flex, zoom and editing tools. Use set_panel for the mixer or editors.
       search_local_music finds songs in Music. search_public_audio is only for explicit CC0 web searches.
       Tools: \(tools.joined(separator: ", ")).
       """

@@ -87,6 +87,7 @@ struct AssistantTests {
   func theOnDeviceModelMakesASongStart() async throws {
     #expect(try await AssistantModel.toolNames(for: "Make the song faster, 128 BPM", earlier: nil).contains("set_tempo"))
     #expect(try await AssistantModel.toolNames(for: "Put a reverb on the vocals", earlier: nil).contains("add_effect"))
+    #expect(try await AssistantModel.toolNames(for: "Save just the vocal stem as a WAV", earlier: nil).contains("export_stem"))
 
     let window = ProjectWindowModel(document: CadenceDocument(project: Project()))
     let assistant = window.assistant
