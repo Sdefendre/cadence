@@ -36,6 +36,7 @@ public enum StudioAction: String, CaseIterable, Sendable {
 
 extension AgentToolbox {
   static let audioSourceTools: [AgentTool] = [
+    exportStem,
     AgentTool(name: "search_local_music", title: "Find in Music",
               description: "Finds locally available, unprotected recordings in Music by title or artist. Show results before importing.",
               properties: ["query": Schema.string("Title or artist.")], required: ["query"], isReadOnly: true) { args, session in
@@ -59,7 +60,7 @@ extension AgentToolbox {
   ]
 
   static let studioTools: [AgentTool] = [
-    workspace, setPanel, selectItems, seek, studioAction, splitStems, compareStemMix, exportStem, audioEnvelope
+    workspace, setPanel, selectItems, seek, studioAction, splitStems, compareStemMix, audioEnvelope
   ]
 
   private static func studio(_ session: any AgentSession) throws -> any StudioSession {

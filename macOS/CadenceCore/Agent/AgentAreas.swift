@@ -23,8 +23,8 @@ public enum AgentArea: String, CaseIterable, Sendable {
     case .players: "Drummer and session players: adding, editing, converting to notes"
     case .mixing: "effects, sends, automation, volume and pan"
     case .listening: "playing, stopping, analysing the mix, mastering, bouncing, saving, undo and redo"
-    case .audioSources: "search the local Music library or find public-domain audio online, then import a specific result"
-    case .studio: "workspace, selection, tools, transport, recording, import, stems, clip gain and fades"
+    case .audioSources: "find and import local or public-domain audio, export one separated stem as a WAV"
+    case .studio: "workspace, selection, tools, transport, recording, import, splitting and comparing stems, clip gain and fades"
     case .library: "loops, samples and impulse responses from sound libraries"
     }
   }

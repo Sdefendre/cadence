@@ -90,6 +90,10 @@ struct StemExportTests {
     let alias = folder.appending(path: "Project Audio Alias.wav")
     try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: source)
     let before = try Data(contentsOf: source)
+    let hardLink = folder.appending(path: "Linked stem.wav")
+    try FileManager.default.linkItem(at: source, to: hardLink)
+    #expect(throws: (any Error).self) { try window.exportStem(stemID, to: source, replacingExisting: true) }
+    #expect(throws: (any Error).self) { try window.exportStem(stemID, to: hardLink, replacingExisting: true) }
 
     #expect(throws: (any Error).self) { try window.exportStem(stemID, to: alias, replacingExisting: true) }
     #expect(try Data(contentsOf: source) == before)
