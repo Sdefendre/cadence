@@ -639,37 +639,70 @@ extension DAWProject {
       }
     }
 
+    /// A stretch of a clip that Cadence can hold as one region.
+    struct ClipPiece {
+      /// The content position at the piece's start, in the clip's content time.
+      var contentStart: Double
+      /// The piece's start, from the clip's.
+      var offset: Tick
+      /// How long it plays before it ends or repeats.
+      var length: Tick
+      /// How far it and its repeats reach, if it's looped.
+      var loopedLength: Tick?
+    }
+
+    /// Splits a clip whose loop starts somewhere other than where the clip starts playing, since
+    /// a region repeats from its own start: first what plays up to the loop's end, then the loop.
+    /// `ticks` turns content time since the clip's start into song time.
+    static func pieces(playStart: Double, loop: (start: Double, end: Double)?, duration: Tick, ticks: (Double) -> Tick) -> [ClipPiece] {
+      let whole = ClipPiece(contentStart: playStart, offset: .zero, length: duration)
+      // A clip that starts past its loop's end never reaches the loop.
+      guard let loop, loop.end > loop.start, playStart < loop.end else { return [whole] }
+      let startsAtLoop = abs(playStart - loop.start) < 1e-6
+      let offset = startsAtLoop ? .zero : ticks(loop.end - playStart)
+      // What ends with its clip (give or take the file's rounding) plays once.
+      guard offset + Tick(1) < duration else { return [whole] }
+      let loopLength = ticks((startsAtLoop ? 0 : loop.end - playStart) + loop.end - loop.start) - offset
+      guard loopLength > .zero else { return [whole] }
+      let rest = duration - offset
+      var repeating = ClipPiece(contentStart: loop.start, offset: offset, length: min(loopLength, rest))
+      if loopLength + Tick(1) < rest { repeating.loopedLength = rest } else { repeating.length = rest }
+      if startsAtLoop { repeating.contentStart = playStart }
+      return offset > .zero ? [ClipPiece(contentStart: playStart, offset: .zero, length: offset), repeating] : [repeating]
+    }
+
     mutating func readClip(_ clip: XMLElement, track trackID: Track.ID) {
       guard let index = project.tracks.firstIndex(where: { $0.id == trackID }), let time = Self.double(clip, "time"),
         let duration = Self.double(clip, "duration"), duration > 0
       else { return }
       let name = Self.attribute(clip, "name") ?? project.tracks[index].name
       let start = DAWProject.tick(beats: time)
-      let loopStart = Self.double(clip, "loopStart"), loopEnd = Self.double(clip, "loopEnd")
+      let length = DAWProject.tick(beats: duration)
+      var loop: (start: Double, end: Double)?
+      if let loopStart = Self.double(clip, "loopStart"), let loopEnd = Self.double(clip, "loopEnd") { loop = (loopStart, loopEnd) }
       let isMuted = Self.attribute(clip, "enable") == "false"
       let playStart = Self.double(clip, "playStart") ?? 0
       if let notes = descendant(clip, "Notes") {
         guard project.tracks[index].kind == .softwareInstrument else { return }
-        var midiNotes: [MIDINote] = []
-        for note in Self.children(notes, "Note") {
-          guard let noteTime = Self.double(note, "time"), let length = Self.double(note, "duration"),
-            let key = Self.attribute(note, "key").flatMap(Int.init), MIDINote.pitchRange.contains(key)
-          else { continue }
-          let velocity = Int(((Self.double(note, "vel") ?? 0.8) * 127).rounded())
-          let relative = noteTime - playStart
-          guard relative >= 0 else { continue }
-          midiNotes.append(MIDINote(
-            pitch: key, velocity: min(127, max(1, velocity)), channel: min(15, max(0, Self.attribute(note, "channel").flatMap(Int.init) ?? 0)),
-            start: DAWProject.tick(beats: relative), length: max(Tick(1), DAWProject.tick(beats: length))))
+        for piece in Self.pieces(playStart: playStart, loop: loop, duration: length, ticks: DAWProject.tick(beats:)) {
+          var midiNotes: [MIDINote] = []
+          for note in Self.children(notes, "Note") {
+            guard let noteTime = Self.double(note, "time"), let noteLength = Self.double(note, "duration"),
+              let key = Self.attribute(note, "key").flatMap(Int.init), MIDINote.pitchRange.contains(key)
+            else { continue }
+            let velocity = Int(((Self.double(note, "vel") ?? 0.8) * 127).rounded())
+            let relative = noteTime - piece.contentStart
+            guard relative >= 0 else { continue }
+            midiNotes.append(MIDINote(
+              pitch: key, velocity: min(127, max(1, velocity)), channel: min(15, max(0, Self.attribute(note, "channel").flatMap(Int.init) ?? 0)),
+              start: DAWProject.tick(beats: relative), length: max(Tick(1), DAWProject.tick(beats: noteLength))))
+          }
+          var region = Region(name: name, start: start + piece.offset, length: piece.length, content: .midi(MIDISequence(notes: midiNotes)))
+          region.isLooped = piece.loopedLength != nil
+          region.loopedLength = piece.loopedLength
+          region.isMuted = isMuted
+          project.tracks[index].regions.append(region)
         }
-        var region = Region(name: name, start: start, length: DAWProject.tick(beats: duration), content: .midi(MIDISequence(notes: midiNotes)))
-        if let loopStart, let loopEnd, loopEnd > loopStart, loopEnd - loopStart < duration - 1e-6 {
-          region.length = DAWProject.tick(beats: loopEnd - loopStart)
-          region.isLooped = true
-          region.loopedLength = DAWProject.tick(beats: duration)
-        }
-        region.isMuted = isMuted
-        project.tracks[index].regions.append(region)
       } else if let audio = descendant(clip, "Audio") {
         guard project.tracks[index].kind == .audio,
           let path = Self.children(audio, "File").first.flatMap({ Self.attribute($0, "path") })
@@ -682,30 +715,36 @@ extension DAWProject {
           warnings.append("“\(name)” is warped in the original; it plays at its recorded speed here.")
         }
         let contentUnit = Self.attribute(clip, "contentTimeUnit") ?? "beats"
-        let offsetSeconds = contentUnit == "seconds" ? playStart : project.tempoMap.seconds(at: DAWProject.tick(beats: playStart))
         let fadeUnit = Self.attribute(clip, "fadeTimeUnit") ?? "beats"
         func fadeSeconds(_ value: Double?) -> Double {
           guard let value else { return 0 }
           return fadeUnit == "seconds" ? value : project.tempoMap.seconds(at: start + DAWProject.tick(beats: value)) - project.tempoMap.seconds(at: start)
         }
-        var content = AudioRegionContent(
-          fileID: reference.id, fileStartFrame: Int64(max(0, offsetSeconds) * reference.sampleRate),
-          fadeIn: fadeSeconds(Self.double(clip, "fadeInTime")), fadeOut: fadeSeconds(Self.double(clip, "fadeOutTime")))
-        content.gain = 0
-        var region = Region(name: name, start: start, length: DAWProject.tick(beats: duration), content: .audio(content))
-        if let loopStart, let loopEnd, loopEnd > loopStart {
-          let loopLength = contentUnit == "seconds"
-            ? project.tempoMap.tickPosition(atSeconds: project.tempoMap.seconds(at: start) + loopEnd - loopStart) - start
-            : DAWProject.tick(beats: loopEnd - loopStart)
-          // A loop as long as its clip (give or take the file's rounding) plays once.
-          if loopLength > .zero, loopLength + Tick(1) < region.length {
-            region.loopedLength = region.length
-            region.length = loopLength
-            region.isLooped = true
-          }
+        let fadeIn = fadeSeconds(Self.double(clip, "fadeInTime")), fadeOut = fadeSeconds(Self.double(clip, "fadeOutTime"))
+        let tempoMap = project.tempoMap
+        let pieces = Self.pieces(playStart: playStart, loop: loop, duration: length) { content in
+          contentUnit == "seconds"
+            ? tempoMap.tickPosition(atSeconds: tempoMap.seconds(at: start) + content) - start : DAWProject.tick(beats: content)
         }
-        region.isMuted = isMuted
-        project.tracks[index].regions.append(region)
+        for (number, piece) in pieces.enumerated() {
+          let offsetSeconds = contentUnit == "seconds" ? piece.contentStart : tempoMap.seconds(at: DAWProject.tick(beats: piece.contentStart))
+          var content = AudioRegionContent(fileID: reference.id, fileStartFrame: Int64(max(0, offsetSeconds) * reference.sampleRate))
+          // The clip's fades belong to its ends, not to the join between its pieces.
+          if number == 0 { content.fadeIn = fadeIn }
+          if number == pieces.count - 1 {
+            if number > 0, piece.loopedLength != nil, fadeOut > 0 {
+              // On a looped region it would fade every repeat.
+              warnings.append("“\(name)” loops after its start, so its fade out was left out.")
+            } else {
+              content.fadeOut = fadeOut
+            }
+          }
+          var region = Region(name: name, start: start + piece.offset, length: piece.length, content: .audio(content))
+          region.isLooped = piece.loopedLength != nil
+          region.loopedLength = piece.loopedLength
+          region.isMuted = isMuted
+          project.tracks[index].regions.append(region)
+        }
       }
       project.tracks[index].regions.sort { $0.start < $1.start }
     }

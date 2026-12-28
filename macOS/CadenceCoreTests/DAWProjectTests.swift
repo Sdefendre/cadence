@@ -258,6 +258,71 @@ struct DAWProjectTests {
     #expect(regions[0].loopedLength == beat * 16)
   }
 
+  /// A clip can start playing somewhere other than its loop's start: it plays on to the loop's
+  /// end, then repeats the loop. Here one beat is half a second.
+  @Test(arguments: [
+    // playStart, loopStart, loopEnd (beats), duration; the content beat heard at each beat of the clip.
+    (0.0, 2.0, 6.0, 16.0, [0.0, 1, 2, 3, 4, 5, 2, 3, 4, 5, 2, 3, 4, 5, 2, 3]),
+    (3.0, 2.0, 6.0, 9.0, [3.0, 4, 5, 2, 3, 4, 5, 2, 3]),
+    (3.0, 2.0, 6.0, 4.0, [3.0, 4, 5, 2]),
+    (0.0, 2.0, 6.0, 5.0, [0.0, 1, 2, 3, 4]),
+    (7.0, 2.0, 6.0, 3.0, [7.0, 8, 9]),
+  ])
+  func loopsRepeatFromTheirOwnStart(playStart: Double, loopStart: Double, loopEnd: Double, duration: Double, heard: [Double]) throws {
+    let notes = (0..<12).map { "<Note time=\"\($0).0\" duration=\"0.5\" key=\"\(60 + $0)\"/>" }.joined()
+    func clip(_ scale: Double, _ unit: String, _ content: String) -> String {
+      """
+      <Clips><Clip time="4.0" duration="\(duration)" contentTimeUnit="\(unit)" playStart="\(playStart * scale)" \
+      loopStart="\(loopStart * scale)" loopEnd="\(loopEnd * scale)" fadeTimeUnit="seconds" fadeInTime="0.1" fadeOutTime="0.2">\(content)</Clip></Clips>
+      """
+    }
+    let audio = "<Audio sampleRate=\"48000\" channels=\"1\" duration=\"6.0\"><File path=\"a.wav\"/></Audio>"
+    let xml = """
+      <Project version="1.0">
+        <Transport><Tempo value="120" id="t"/></Transport>
+        <Structure>
+          <Track contentType="notes" id="n" name="Notes"/><Track contentType="audio" id="s" name="Seconds"/>
+          <Track contentType="audio" id="b" name="Beats"/>
+        </Structure>
+        <Arrangement><Lanes timeUnit="beats">
+          <Lanes track="n">\(clip(1, "beats", "<Notes>\(notes)</Notes>"))</Lanes>
+          <Lanes track="s">\(clip(0.5, "seconds", audio))</Lanes>
+          <Lanes track="b">\(clip(1, "beats", audio))</Lanes>
+        </Lanes></Arrangement>
+      </Project>
+      """
+    let imported = try DAWProject.read([
+      ZipArchive.Entry(path: "project.xml", data: Data(xml.utf8)), ZipArchive.Entry(path: "a.wav", data: Data([1])),
+    ])
+    let project = imported.project, warnings = imported.warnings
+    try #require(project.tracks.count == 3)
+    for track in project.tracks {
+      let played = track.playedRegions(until: beat * 100)
+      #expect(played.last?.end == beat * 4 + DAWProject.tick(beats: duration), "\(track.name)")
+      let beats = (0..<heard.count).map { index -> Double? in
+        let position = DAWProject.tick(beats: Double(4 + index))
+        guard let region = played.first(where: { $0.start <= position && position < $0.end }) else { return nil }
+        switch region.content {
+        case .audio(let audio):
+          return Double(audio.fileStartFrame) / 24_000 + Double((position - region.start).rawValue) / DAWProject.ticksPerBeat
+        case .midi(let sequence):
+          let note = sequence.notes.first(where: { region.start + $0.start == position })
+          return note.map { Double($0.pitch) - 60 }
+        }
+      }
+      #expect(beats == heard, "\(track.name)")
+      // Joins inside the clip have no fades; a fade out the loop can't hold is reported.
+      let fades = played.compactMap { region -> AudioRegionContent? in
+        if case .audio(let audio) = region.content { audio } else { nil }
+      }
+      if !fades.isEmpty {
+        #expect(fades.map { $0.fadeIn > 0 } == fades.indices.map { $0 == 0 }, "\(track.name)")
+        #expect(fades.dropLast().allSatisfy { $0.fadeOut == 0 }, "\(track.name)")
+        #expect((fades.last?.fadeOut == 0) == warnings.contains { $0.contains("fade out") }, "\(track.name)")
+      }
+    }
+  }
+
   /// Numbers no song has are skipped, not turned into positions (which would crash).
   @Test(arguments: ["nan", "inf", "-inf", "1e300"])
   func impossibleNumbersAreSkipped(number: String) throws {
