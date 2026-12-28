@@ -261,7 +261,7 @@ extension DAWProject {
         xml += "      <Lanes id=\"\(id())\" track=\"\(trackIDs[track.id]!)\">\n"
         if !track.regions.isEmpty {
           xml += "        <Clips id=\"\(id())\">\n"
-          for region in track.regions { xml += clipXML(region, track: track, indent: "          ") }
+          for region in clipRegions(of: track) { xml += clipXML(region, track: track, indent: "          ") }
           xml += "        </Clips>\n"
         }
         xml += automationXML(track, indent: "        ")
@@ -269,6 +269,21 @@ extension DAWProject {
       }
       xml += "    </Lanes>\n  </Arrangement>\n"
       return xml
+    }
+
+    /// A track's regions as clips can hold them. A loop that runs on to the next region (or the
+    /// end of the song) gets the length it plays for, since a clip has to say where it stops, and
+    /// a take folder becomes the parts of the takes its comp plays.
+    func clipRegions(of track: Track) -> [Region] {
+      let ends = Dictionary(track.playedRegions(until: project.endPosition).map { ($0.id, $0.end) }, uniquingKeysWith: max)
+      return track.regions.flatMap { region -> [Region] in
+        guard region.takeFolder == nil else { return project.compRegions(of: region) }
+        guard region.isLooped, let end = ends[region.id] else { return [region] }
+        var clip = region
+        clip.isLooped = end > region.end
+        clip.loopedLength = clip.isLooped ? end - region.start : nil
+        return [clip]
+      }
     }
 
     mutating func clipXML(_ region: Region, track: Track, indent: String) -> String {
