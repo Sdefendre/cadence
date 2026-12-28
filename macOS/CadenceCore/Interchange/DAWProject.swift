@@ -418,7 +418,10 @@ extension DAWProject {
     }
 
     static func attribute(_ element: XMLElement, _ name: String) -> String? { element.attribute(forName: name)?.stringValue }
-    static func double(_ element: XMLElement, _ name: String) -> Double? { attribute(element, name).flatMap(Double.init) }
+    /// A number, unless it's one no song has ("nan", "inf", 1e300): those can't be positions.
+    static func double(_ element: XMLElement, _ name: String) -> Double? {
+      attribute(element, name).flatMap(Double.init).flatMap { abs($0) <= 1e9 ? $0 : nil }
+    }
     static func children(_ element: XMLElement, _ name: String) -> [XMLElement] { element.elements(forName: name) }
 
     mutating func read(_ document: XMLDocument) throws {
@@ -690,6 +693,17 @@ extension DAWProject {
           fadeIn: fadeSeconds(Self.double(clip, "fadeInTime")), fadeOut: fadeSeconds(Self.double(clip, "fadeOutTime")))
         content.gain = 0
         var region = Region(name: name, start: start, length: DAWProject.tick(beats: duration), content: .audio(content))
+        if let loopStart, let loopEnd, loopEnd > loopStart {
+          let loopLength = contentUnit == "seconds"
+            ? project.tempoMap.tickPosition(atSeconds: project.tempoMap.seconds(at: start) + loopEnd - loopStart) - start
+            : DAWProject.tick(beats: loopEnd - loopStart)
+          // A loop as long as its clip (give or take the file's rounding) plays once.
+          if loopLength > .zero, loopLength + Tick(1) < region.length {
+            region.loopedLength = region.length
+            region.length = loopLength
+            region.isLooped = true
+          }
+        }
         region.isMuted = isMuted
         project.tracks[index].regions.append(region)
       }

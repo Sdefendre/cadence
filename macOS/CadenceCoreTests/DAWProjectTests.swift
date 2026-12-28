@@ -43,6 +43,36 @@ struct DAWProjectTests {
     #expect(throws: ZipArchive.ZipError.self) { try ZipArchive.read(Data("not a zip at all, sorry".utf8)) }
   }
 
+  /// Damaged archives are refused; none may crash the app.
+  @Test func damagedArchivesAreRefused() throws {
+    let url = FileManager.default.temporaryDirectory.appending(path: "zip-\(UUID().uuidString).zip")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try ZipArchive.write([ZipArchive.Entry(path: "project.xml", data: Data("<Project/>".utf8))], to: url)
+    let archive = [UInt8](try Data(contentsOf: url))
+    let directory = Int(archive.le32(at: archive.count - 22 + 16))
+
+    // A name said to run past the end of the file.
+    var longName = archive
+    longName.replaceSubrange((directory + 28)..<(directory + 30), with: [0xFF, 0xFF])
+    #expect(throws: ZipArchive.ZipError.self) { try ZipArchive.read(Data(longName)) }
+
+    // A deflated entry said to be 4 GB, and one with no data at all.
+    var huge = archive
+    huge[directory + 10] = 8
+    huge.replaceSubrange((directory + 24)..<(directory + 28), with: [0xFF, 0xFF, 0xFF, 0xFF])
+    #expect(throws: ZipArchive.ZipError.self) { try ZipArchive.read(Data(huge)) }
+    #expect(throws: ZipArchive.ZipError.self) { try ZipArchive.inflate(Data(), size: 10, name: "x") }
+
+    // Any one byte changed: an error or some entries, never a crash.
+    for index in archive.indices {
+      for value: UInt8 in [0x00, 0x7F, 0xFF] {
+        var damaged = archive
+        damaged[index] = value
+        _ = try? ZipArchive.read(Data(damaged))
+      }
+    }
+  }
+
   // MARK: Round trip
 
   private func song() -> Project {
@@ -209,6 +239,59 @@ struct DAWProjectTests {
     // What didn't carry over is said.
     #expect(imported.warnings.contains { $0.contains("Pro-Q 3") && $0.contains("Vst3") })
     #expect(imported.warnings.contains { $0.contains("warped") })
+  }
+
+  @Test func loopedAudioStaysLooped() throws {
+    var project = Project()
+    try project.tempoMap.setTempo(120)
+    let file = AudioFileReference(fileName: "Beat.wav", sampleRate: 48_000, channelCount: 1, frameCount: 96_000)
+    project.audioFiles = [file]
+    var looped = Region(name: "Beat", start: beat * 4, length: beat * 4, content: .audio(AudioRegionContent(fileID: file.id)))
+    looped.isLooped = true
+    looped.loopedLength = beat * 16
+    let once = Region(name: "Once", start: beat * 24, length: beat * 4, content: .audio(AudioRegionContent(fileID: file.id)))
+    project.tracks = [Track(name: "Drums", kind: .audio, regions: [looped, once])]
+    let export = DAWProject.export(project, title: "Loop", audioData: { _ in Data([1]) }, pluginState: { _ in nil })
+    let regions = try DAWProject.read(export.entries).project.tracks[0].regions
+    #expect(regions.map(\.isLooped) == [true, false])
+    #expect(regions.map(\.length) == [beat * 4, beat * 4])
+    #expect(regions[0].loopedLength == beat * 16)
+  }
+
+  /// Numbers no song has are skipped, not turned into positions (which would crash).
+  @Test(arguments: ["nan", "inf", "-inf", "1e300"])
+  func impossibleNumbersAreSkipped(number: String) throws {
+    let xml = """
+      <Project version="1.0">
+        <Transport><Tempo value="\(number)" id="t"/></Transport>
+        <Structure>
+          <Track contentType="notes" id="s" name="Lead"><Channel role="regular" id="sc"><Volume value="\(number)" id="v"/></Channel></Track>
+          <Track contentType="audio" id="a" name="Audio"/>
+        </Structure>
+        <Arrangement>
+          <Markers><Marker time="\(number)" name="M"/></Markers>
+          <Lanes timeUnit="beats">
+            <Lanes track="s"><Clips>
+              <Clip time="\(number)" duration="4.0"><Notes/></Clip>
+              <Clip time="0.0" duration="4.0"><Notes>
+                <Note time="0.0" duration="1.0" key="60" vel="\(number)"/><Note time="\(number)" duration="1.0" key="60"/>
+              </Notes></Clip>
+            </Clips></Lanes>
+            <Lanes track="a"><Clips>
+              <Clip time="0.0" duration="4.0"><Audio sampleRate="\(number)" duration="\(number)"><File path="a.wav"/></Audio></Clip>
+            </Clips></Lanes>
+          </Lanes>
+        </Arrangement>
+      </Project>
+      """
+    let project = try DAWProject.read([
+      ZipArchive.Entry(path: "project.xml", data: Data(xml.utf8)), ZipArchive.Entry(path: "a.wav", data: Data([1])),
+    ]).project
+    #expect(project.markers.isEmpty)
+    #expect(project.tracks[0].regions.count == 1)
+    guard case .midi(let sequence) = project.tracks[0].regions.first?.content else { Issue.record("notes"); return }
+    #expect(sequence.notes.count == 1)
+    #expect(project.tracks[1].regions.count == 1)
   }
 
   @Test func archivesWithoutAProjectAreRefused() {

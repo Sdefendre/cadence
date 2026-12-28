@@ -164,6 +164,50 @@ struct SoundLibraryTests {
 
   // MARK: - Items
 
+  /// Indexing a library reads every file in it, so one damaged file mustn't crash the app.
+  @Test func damagedLoopsAreReadWithoutCrashing() throws {
+    let header = Array("caff".utf8) + Self.bigEndian(1, 2) + Self.bigEndian(0, 2)
+    // An `info` chunk too short for its own count, then chunks of impossible sizes.
+    _ = try AudioFileMetadata.read(Data(header + Array("info".utf8) + Self.bigEndian(0, 8) + [0, 0, 0, 0]))
+    _ = try AudioFileMetadata.read(Data(header + Array("free".utf8) + Self.bigEndian(UInt64(Int64.max), 8) + [0, 0, 0, 0]))
+    _ = try AudioFileMetadata.read(Data(header + Array("data".utf8) + Self.bigEndian(UInt64.max, 8) + [0]))
+
+    // Sample rates that aren't one: no length, so no beats counted from it.
+    for rate in [Double.nan, .infinity, -1, 0, 1e-300] {
+      var metadata = try AudioFileMetadata.read(Self.caf(frames: 100, sampleRate: rate, tags: []))
+      metadata.guessFromName("Groove 120 BPM")
+      #expect(metadata.duration == nil && metadata.beats == nil && metadata.statedTempo == 120)
+    }
+
+    // Any one byte changed: whatever it reads, never a crash.
+    let loops = [
+      [UInt8](Self.caf(frames: 4, tags: [("beat count", "4")], midi: [1, 2, 3])),
+      [UInt8](Self.aiff(frames: 4, beats: 4, root: 0, scale: 1)),
+      [UInt8](Self.wav(frames: 4, tempo: 120, beats: 4, root: 0, genre: "House")),
+    ]
+    for loop in loops {
+      for index in loop.indices {
+        for value: UInt8 in [0x00, 0x7F, 0xFF] {
+          var damaged = loop
+          damaged[index] = value
+          var metadata = try? AudioFileMetadata.read(Data(damaged), includingMIDI: true)
+          metadata?.guessFromName("Groove 120 BPM")
+        }
+      }
+    }
+  }
+
+  @Test func impossibleSFZNumbersAreHeldInRange() {
+    let sfz = SFZInstrument(text: """
+      <control> note_offset=9223372036854775807 octave_offset=9223372036854775807
+      <region> sample=a.wav key=9223372036854775807 lovel=nan hivel=1e300 transpose=1e300 offset=inf end=1e300 tune=1e300
+      <region> sample=b.wav lokey=c9223372036854775807 hikey=60
+      """)
+    #expect(sfz.regions.count == 2)
+    #expect(sfz.regions.first?.velocities == 1...127)
+    #expect(!SamplerPreset.make(sfz, name: "x") { URL(filePath: "/\($0)") }.isEmpty)
+  }
+
   @Test func classifiesFamiliesFromTagsNamesAndFolders() {
     #expect(SoundCategory.classify(["Synth Bass 03"]) == .bass)
     #expect(SoundCategory.classify(["Bass Drum Hit"]) == .drums)

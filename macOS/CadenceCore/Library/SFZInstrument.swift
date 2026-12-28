@@ -178,14 +178,18 @@ public struct SFZInstrument: Sendable {
     if let defaultPath = control["default_path"]?.replacingOccurrences(of: "\\", with: "/"), !defaultPath.isEmpty {
       sample = defaultPath.hasSuffix("/") ? defaultPath + sample : defaultPath + "/" + sample
     }
-    let octaveOffset = Int(control["octave_offset"] ?? "") ?? 0
-    let noteOffset = Int(control["note_offset"] ?? "") ?? 0
+    let octaveOffset = min(10, max(-10, Int(control["octave_offset"] ?? "") ?? 0))
+    let noteOffset = min(127, max(-127, Int(control["note_offset"] ?? "") ?? 0))
     func note(_ key: String) -> Int? {
       settings[key].flatMap { noteNumber($0, octaveOffset: octaveOffset) }.map { $0 + noteOffset }
     }
     func number(_ keys: String...) -> Double? {
-      for key in keys { if let value = settings[key].flatMap(Double.init) { return value } }
+      for key in keys { if let value = settings[key].flatMap(Double.init), value.isFinite { return value } }
       return nil
+    }
+    /// A whole number, held to a range no real setting leaves, so any text converts.
+    func whole(_ key: String) -> Int? {
+      number(key).map { Int(min(max($0, -1e12), 1e12)) }
     }
 
     var region = Region(sample: sample)
@@ -194,13 +198,13 @@ public struct SFZInstrument: Sendable {
     let high = note("hikey") ?? key ?? 127
     region.keys = clampedRange(low, high, in: 0...127)
     region.rootKey = note("pitch_keycenter") ?? key ?? 60
-    region.velocities = clampedRange(Int(number("lovel") ?? 1), Int(number("hivel") ?? 127), in: 1...127)
-    region.transpose = Int(number("transpose") ?? 0)
-    region.tune = number("tune", "pitch") ?? 0
+    region.velocities = clampedRange(whole("lovel") ?? 1, whole("hivel") ?? 127, in: 1...127)
+    region.transpose = min(127, max(-127, whole("transpose") ?? 0))
+    region.tune = min(12_700, max(-12_700, number("tune", "pitch") ?? 0))
     region.volume = number("volume") ?? 0
     region.pan = min(100, max(-100, number("pan") ?? 0))
-    region.offset = max(0, Int(number("offset") ?? 0))
-    region.end = number("end").map(Int.init).flatMap { $0 > region.offset ? $0 : nil }
+    region.offset = max(0, whole("offset") ?? 0)
+    region.end = whole("end").flatMap { $0 > region.offset ? $0 : nil }
     switch (settings["loop_mode"] ?? settings["loopmode"])?.lowercased() {
     case "loop_continuous", "loop_sustain": region.loops = true
     default: region.loops = false
@@ -239,7 +243,7 @@ public struct SFZInstrument: Sendable {
   /// A MIDI note from a number ("60") or a name ("c4", "F#3", "db-1"); C4 is 60.
   static func noteNumber(_ text: String, octaveOffset: Int = 0) -> Int? {
     let text = text.trimmingCharacters(in: .whitespaces)
-    if let number = Int(text) { return number }
+    if let number = Int(text) { return (-1000...1000).contains(number) ? number : nil }
     let letters: [Character: Int] = ["c": 0, "d": 2, "e": 4, "f": 5, "g": 7, "a": 9, "b": 11]
     let lower = text.lowercased()
     guard let first = lower.first, let base = letters[first] else { return nil }
@@ -247,7 +251,7 @@ public struct SFZInstrument: Sendable {
     var pitch = base
     if rest.first == "#" || rest.first == "♯" { pitch += 1; rest = rest.dropFirst() }
     else if rest.first == "b" || rest.first == "♭" { pitch -= 1; rest = rest.dropFirst() }
-    guard let octave = Int(rest) else { return nil }
+    guard let octave = Int(rest), (-100...100).contains(octave) else { return nil }
     return (octave + 1 + octaveOffset) * 12 + pitch
   }
 }
