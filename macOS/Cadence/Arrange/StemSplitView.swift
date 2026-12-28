@@ -12,6 +12,12 @@ import SwiftUI
 @MainActor
 @Observable
 final class StemSplitModel {
+  struct SourcePreview: Equatable {
+    let url: URL
+    let startFrame: Int64
+    let frames: Int64
+  }
+
   let regionID: Region.ID
   var mutesOriginal = true
   var muteVocals = false
@@ -21,7 +27,23 @@ final class StemSplitModel {
   }
   var createdTracks: [Track] = []
   var progress: Double?
+  /// A separate one-shot preview of the source region. It never uses the project's transport,
+  /// so it can keep playing while the model works and never starts recording or a microphone.
+  var isPreviewingSource = false
+  /// Captured from the window that starts the split. An AI draft can have earlier proposed
+  /// edits, so looking this up later in the host window could preview a different region.
+  var sourcePreviewRange: SourcePreview?
+  @ObservationIgnored let sourcePreview = LoopPreviewEngine()
   @ObservationIgnored var task: Task<Void, Never>?
+
+  static func sourcePreviewRange(region: Region, file: AudioFileReference, url: URL, tempoMap: TempoMap) -> SourcePreview? {
+    guard case .audio(let content) = region.content, content.fileID == file.id else { return nil }
+    let seconds = (tempoMap.seconds(at: region.end) - tempoMap.seconds(at: region.start)) * content.stretch
+    let count = seconds * file.sampleRate
+    guard count >= 1, count < Double(Int64.max) else { return nil }
+    let frames = Int64(count)
+    return SourcePreview(url: url, startFrame: content.fileStartFrame, frames: frames)
+  }
 
   init(regionID: Region.ID) {
     self.regionID = regionID
@@ -40,6 +62,19 @@ extension ProjectWindowModel {
   /// The model the Stem Splitter runs, bundled with the app.
   static var stemModelURL: URL? { Bundle.main.url(forResource: "htdemucs", withExtension: "th") }
 
+  /// Keeps every entry point, including an AI proposal's staged window, on the same
+  /// preview lifecycle.
+  func makeStemSplitModel(regionID: Region.ID) -> StemSplitModel {
+    let dialog = StemSplitModel(regionID: regionID)
+    if let region = project.region(withID: regionID), case .audio(let content) = region.content,
+      let file = project.audioFiles.first(where: { $0.id == content.fileID }), let url = document.url(for: file)
+    {
+      dialog.sourcePreviewRange = StemSplitModel.sourcePreviewRange(region: region, file: file, url: url, tempoMap: project.tempoMap)
+    }
+    dialog.sourcePreview.onFinish = { [weak dialog] in dialog?.isPreviewingSource = false }
+    return dialog
+  }
+
   /// Track › Split into Stems…: opens its dialog for the selected audio region.
   func showStemSplit() {
     guard let region = stemSplitTarget else {
@@ -47,12 +82,42 @@ extension ProjectWindowModel {
       return
     }
     engine.stop()
-    stemSplit = StemSplitModel(regionID: region.id)
+    stemSplit = makeStemSplitModel(regionID: region.id)
   }
 
   func closeStemSplit() {
+    stopStemSourcePreview()
     stemSplit?.task?.cancel()
     stemSplit = nil
+  }
+
+  /// Plays the exact source range that will be separated. The independent preview engine
+  /// deliberately ignores the source track's mute and solo state.
+  func toggleStemSourcePreview() {
+    guard let dialog = stemSplit else { return }
+    if dialog.isPreviewingSource {
+      stopStemSourcePreview()
+      return
+    }
+    guard let range = dialog.sourcePreviewRange else {
+      errorMessage = "The source recording is unavailable for preview."
+      return
+    }
+    do {
+      if engine.isPlaying { engine.stop() }
+      try dialog.sourcePreview.play(range.url, startingAt: range.startFrame, frames: range.frames,
+                                   deviceUID: AppSettings.audioOutput.deviceUID)
+      dialog.isPreviewingSource = dialog.sourcePreview.isPlaying
+    } catch {
+      stopStemSourcePreview()
+      errorMessage = "The source recording couldn’t be previewed: \(error.localizedDescription)"
+    }
+  }
+
+  func stopStemSourcePreview() {
+    guard let dialog = stemSplit else { return }
+    dialog.sourcePreview.shutDown()
+    dialog.isPreviewingSource = false
   }
 
   /// Splits the region’s recording into four or six stems,
@@ -63,9 +128,12 @@ extension ProjectWindowModel {
     guard let dialog = stemSplit, dialog.task == nil, let region = project.region(withID: dialog.regionID), case .audio(let content) = region.content,
       let file = project.audioFiles.first(where: { $0.id == content.fileID }), let url = document.url(for: file)
     else { return nil }
-    // The part of the file the region plays.
-    let seconds = (project.tempoMap.seconds(at: region.end) - project.tempoMap.seconds(at: region.start)) * content.stretch
-    let frames = Int64(seconds * file.sampleRate)
+    guard let range = StemSplitModel.sourcePreviewRange(region: region, file: file, url: url, tempoMap: project.tempoMap) else {
+      errorMessage = "The selected audio has no playable frames."
+      closeStemSplit()
+      return nil
+    }
+    dialog.sourcePreviewRange = range
     let mutesOriginal = dialog.mutesOriginal
     let muteVocals = dialog.muteVocals
     let modelURL = dialog.modelURL
@@ -78,7 +146,7 @@ extension ProjectWindowModel {
       do {
         let worker = Task.detached(priority: .userInitiated) {
           try await StemSplitter.split(
-            fileAt: url, startFrame: content.fileStartFrame, frames: frames, model: modelURL, into: folder,
+            fileAt: range.url, startFrame: range.startFrame, frames: range.frames, model: modelURL, into: folder,
             baseName: region.name
           ) { progress in Task { @MainActor in dialog?.progress = progress } }
         }
@@ -113,7 +181,10 @@ extension ProjectWindowModel {
       } catch {
         self?.errorMessage = "“\(region.name)” couldn’t be split: \(error.localizedDescription)"
       }
-      if self?.stemSplit === dialog { self?.stemSplit = nil }
+      if self?.stemSplit === dialog {
+        self?.stopStemSourcePreview()
+        self?.stemSplit = nil
+      }
     }
     dialog.task = task
     return task
@@ -160,6 +231,15 @@ struct StemSplitView: View {
         }
       }
       HStack {
+        Button {
+          model.toggleStemSourcePreview()
+        } label: {
+          Label(dialog.isPreviewingSource ? "Stop Original" : "Play Original",
+                systemImage: dialog.isPreviewingSource ? "stop.fill" : "play.fill")
+        }
+        .accessibilityIdentifier("stem-source-preview")
+        .help("Listen to the source recording without interrupting separation")
+        .disabled(dialog.sourcePreviewRange == nil)
         Spacer()
         Button("Cancel", role: .cancel) { model.closeStemSplit() }
           .keyboardShortcut(.cancelAction)

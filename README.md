@@ -9,8 +9,10 @@ Record, edit and mix audio and MIDI on your Mac. **AI Producer** sits beside the
 1. Drop an MP3 or WAV onto the timeline, or use the paperclip to choose a file.
 2. Select the region and type **Split into stems and mute vocals**. Cadence creates separate tracks for drums, bass, vocals and other instruments. For separate guitar and piano tracks too, type **Split into six stems and mute vocals** or choose **6 stems** in **Track › Split into Stems…**. The original region stays in place, muted for comparison.
 3. Use the one-click **Original**, **Instrumental** (no vocal stem), and **All Stems** controls at the left of the track list to compare without splitting again or changing faders. They replace the **Tracks** label when the selected region, a selected stem, or the project’s only complete stem stack can be identified. Narrow track headers show icons with hover help.
-4. Try **Solo drums**, **Show mixer** or **Add an audio track called Room Mic**. Undo an edit with ⌘Z.
+4. Try **Solo drums** or **Solo vocals**. Choose a comparison again to clear solos for that split. Undo an edit with ⌘Z.
 5. Save the session as a `.cadencestudio` package. Bounce a mix when you need a single audio file.
+
+Use **Play Original** to hear the source while the split runs. To save one part, right-click its track header and choose **Export Stem WAV…**, or ask AI Producer to “Export the vocal stem as a WAV.” The Save dialog lets you choose where it goes. The file contains the original separated audio, even if the stem is muted.
 
 ![Cadence showing an instrumental mix with six editable stems](media/cadence-stems.png)
 

@@ -25,10 +25,10 @@ enum ProducerProvider: String, CaseIterable, Identifiable {
     }
   }
 
-  var endpoint: URL? {
+  func endpoint(qwenPort: UInt16) -> URL? {
     switch self {
     case .apple, .chatGPT: nil
-    case .qwen: URL(string: "http://127.0.0.1:8080/v1/chat/completions")
+    case .qwen: URL(string: "http://127.0.0.1:\(qwenPort)/v1/chat/completions")
     case .openRouter: URL(string: "https://openrouter.ai/api/v1/chat/completions")
     case .openAI: URL(string: "https://api.openai.com/v1/responses")
     case .grok: URL(string: "https://api.x.ai/v1/responses")
@@ -99,6 +99,8 @@ struct ProducerConnection {
   let provider: ProducerProvider
   let model: String
   let key: String
+  // A local server can choose a free port. The host and remote provider URLs stay fixed.
+  var qwenPort: UInt16 = 8080
 
   private var responses: Bool { provider == .openAI || provider == .grok }
   private var deepSeekPlan: Bool { provider == .openRouter && model == ProducerProvider.deepSeek1214 }
@@ -109,7 +111,7 @@ struct ProducerConnection {
   }
 
   func listModels() async throws -> [String] {
-    guard let base = provider.endpoint else { return [] }
+    guard let base = provider.endpoint(qwenPort: qwenPort) else { return [] }
     var url = base.deletingLastPathComponent()
     if !responses { url.deleteLastPathComponent() }
     var req = URLRequest(url: url.appendingPathComponent("models"), timeoutInterval: 15)
@@ -195,9 +197,9 @@ struct ProducerConnection {
     separate guitar and piano, set sixStems to true. Set muteVocals to true to silence the new
     vocal stem. Omit region for the selected clip. For an existing split, use compare_stem_mix
     alone to switch between original, instrumental and allStems without re-splitting.
-    Request playback, undo, save, export and studio_action separately from project edits.
-    To mute an existing
-    vocal track use update_track. Extra tracks are separate from stems. Include one create_track
+    Use export_stem with the matching track ID to export a single separated WAV. The user will choose
+    the destination in a Save dialog. Request playback, undo, save, export and studio_action separately
+    from project edits. To mute an existing vocal track use update_track. Extra tracks are separate from stems. Include one create_track
     per requested extra track, preserving any names. Use kind "audio" for blank recording tracks.
     If the user asks for new tracks in the plural without a count, propose two.
     Use only the following commands and their argument schemas.
@@ -210,7 +212,7 @@ struct ProducerConnection {
   }
 
   private func makeRequest(request: String, summary: ProducerPrivacy.Summary) throws -> URLRequest {
-    guard let url = provider.endpoint, !model.isEmpty else { throw AgentError.notPossible("Choose a provider and model first.") }
+    guard let url = provider.endpoint(qwenPort: qwenPort), !model.isEmpty else { throw AgentError.notPossible("Choose a provider and model first.") }
     guard provider.local || !key.isEmpty else { throw AgentError.notPossible("Enter a \(provider.rawValue) API key in the model menu.") }
     let song = summary.value
     var body: [String: AgentValue] = ["model": .string(model), "stream": false]

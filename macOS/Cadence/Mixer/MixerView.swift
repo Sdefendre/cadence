@@ -154,7 +154,7 @@ struct ChannelStripView: View, Equatable {
           model.setChannel(track.id, actionName: "Mute") { $0.isMuted.toggle() }
         }
         ChannelButton(label: "S", accessibilityName: "Solo", isOn: track.channel.isSoloed, onColor: Theme.solo, size: buttonSize) {
-          model.setChannel(track.id, actionName: "Solo") { $0.isSoloed.toggle() }
+          model.setSolo(track.id, isSoloed: !track.channel.isSoloed)
         }
         if track.kind == .audio {
           ChannelButton(label: "I", accessibilityName: "Input Monitoring", isOn: track.isInputMonitored, onColor: Theme.inputMonitor, size: buttonSize) {

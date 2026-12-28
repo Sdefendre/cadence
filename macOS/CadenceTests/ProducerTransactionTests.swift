@@ -57,7 +57,7 @@ struct ProducerTransactionTests {
   @Test func externalEffectsInBatchesAreRejectedBeforeEditing() async throws {
     let window = ProjectWindowModel(document: CadenceDocument(project: Project()))
     defer { window.engine.shutDown() }
-    for name in ["save", "undo", "bounce", "studio_action", "play"] {
+    for name in ["save", "undo", "bounce", "export_stem", "studio_action", "play"] {
       try await apply([add, ProducerCommand(name: name)], to: window)
       #expect(window.assistant.messages.last?.text.contains("separately") == true)
       #expect(window.project.tracks.isEmpty)

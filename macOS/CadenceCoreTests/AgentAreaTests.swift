@@ -19,6 +19,11 @@ struct AgentAreaTests {
     }
   }
 
+  @Test func singleStemExportIsGroupedWithAudioFiles() {
+    #expect(AgentArea.audioSources.toolNames.contains("export_stem"))
+    #expect(AgentArea.studio.toolNames.contains("compare_stem_mix"))
+  }
+
   @Test func everyToolIsInSomeArea() {
     let covered = Set(AgentArea.sharedToolNames + AgentArea.allCases.flatMap(\.toolNames))
     let missing = AgentToolbox.tools.map(\.name).filter { !covered.contains($0) }

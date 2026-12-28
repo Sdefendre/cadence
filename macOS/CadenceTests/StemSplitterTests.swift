@@ -185,6 +185,33 @@ struct StemSplitterTests {
 struct StemSplitWindowTests {
   enum Source: CaseIterable { case dialog, shortcut, deepSeek }
 
+  @Test func sourcePreviewKeepsTheExactEditedRegionRange() throws {
+    let file = AudioFileReference(fileName: "Original.mp3", sampleRate: 44_100, channelCount: 2, frameCount: 1_000_000)
+    let content = AudioRegionContent(fileID: file.id, fileStartFrame: 12_345, stretch: 1.5)
+    let region = Region(name: "Edited section", start: .zero, length: .quarterNotes(8), content: .audio(content))
+    let range = try #require(StemSplitModel.sourcePreviewRange(
+      region: region, file: file, url: URL(fileURLWithPath: "/private/test/Original.mp3"), tempoMap: TempoMap(bpm: 120)))
+    #expect(range.startFrame == 12_345)
+    #expect(range.frames == 264_600, "Four timeline seconds at 1.5× uses six seconds of the source file")
+
+    let unrelated = AudioFileReference(fileName: "Other.wav", sampleRate: 44_100, channelCount: 2, frameCount: 1)
+    #expect(StemSplitModel.sourcePreviewRange(region: region, file: unrelated, url: range.url, tempoMap: TempoMap()) == nil)
+  }
+
+  @Test func closingStemSheetStopsAndForgetsItsSourcePreview() {
+    let region = Region(name: "Original", start: .zero, length: .quarterNotes(4), content: .audio(AudioRegionContent(fileID: UUID())))
+    let window = ProjectWindowModel(document: CadenceDocument(project: Project(tracks: [Track(name: "Source", kind: .audio, regions: [region])])))
+    defer { window.engine.shutDown() }
+    let dialog = window.makeStemSplitModel(regionID: region.id)
+    dialog.isPreviewingSource = true
+    window.stemSplit = dialog
+
+    window.closeStemSplit()
+
+    #expect(window.stemSplit == nil)
+    #expect(!dialog.isPreviewingSource)
+  }
+
   @Test(arguments: Source.allCases) func aRegionIsSplitIntoAFolderOfStems(source: Source) async throws {
     try #require(ProjectWindowModel.stemModelURL != nil)
     // Three seconds of kicks and a chord, as a stereo WAV.

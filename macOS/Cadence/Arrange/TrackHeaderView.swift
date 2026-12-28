@@ -267,7 +267,7 @@ private struct TrackHeaderView: View, Equatable {
         }
         .help("Mute")
         ChannelButton(label: "S", accessibilityName: "Solo", isOn: track.channel.isSoloed, onColor: Theme.solo) {
-          setChannel(\.isSoloed, !track.channel.isSoloed, actionName: "Solo")
+          model.setSolo(track.id, isSoloed: !track.channel.isSoloed)
         }
         .help("Solo")
         if track.kind == .audio {
@@ -326,6 +326,9 @@ private struct TrackHeaderView: View, Equatable {
       Divider()
       Button("Rename Track", action: beginRename)
       stackMenuItems
+      if model.canExportStem(track.id) {
+        Button("Export Stem WAV…") { model.showStemExporter(track.id) }
+      }
       if track.canFreeze {
         Button(track.isFrozen ? "Unfreeze Track" : freezeProgress == nil ? "Freeze Track" : "Stop Freezing") {
           model.toggleFreeze(track.id)

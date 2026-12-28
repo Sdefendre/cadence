@@ -138,6 +138,8 @@ After rendering, the dialog may warn you:
 
 Until you click **Save…**, the bounce lives in a temporary folder that Cadence cleans up itself. **The file only ends up somewhere you can find it once you save it** in the save panel. If you click **Discard** or close the dialog, the render is deleted.
 
+For the original WAV from a single separated stem, right-click its track header and choose [Export Stem WAV…](02-arranging-and-editing.md#exporting-one-separated-wav). This works even when the stem is muted.
+
 ### Exporting every track as its own file
 
 **File › Export All Tracks as Audio Files…** (⇧⌘E) makes a file of each track on its own, the way you'd send stems to a mixing engineer or another studio. It's the Bounce dialog with two different options:

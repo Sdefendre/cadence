@@ -29,7 +29,7 @@ extension ProjectWindowModel {
     guard let source = stemComparisonTarget else {
       throw AgentError.notPossible("Select an original recording or one of its stem tracks to compare stems.")
     }
-    if CompareStemMix.currentMode(for: source, in: project) == mode { return }
+    if !CompareStemMix.needsApply(mode, for: source, in: project) { return }
     try document.editor.perform(CompareStemMix(regionID: source, mode: mode), undoManager: undoManager)
     projectDidChange()
     selectedRegionIDs = [source]

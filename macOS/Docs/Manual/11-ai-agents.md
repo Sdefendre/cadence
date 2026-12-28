@@ -43,6 +43,10 @@ Apple Intelligence keeps the most recent exchange for a follow-up such as "make 
 
 Select an audio region and type **Split into six stems and mute vocals** for a local split including guitar and piano. **Split into stems and mute vocals** uses the four-stem model. Type **Original mix**, **Instrumental** or **All stems** to compare the existing split. These shortcuts work offline. For a proposal that includes more edits, try “Split this into six stems, mute the vocals and add two recording tracks.”
 
+During the split, click **Play Original** to listen. Afterward, try **Solo vocals**, then **Instrumental**. Cadence clears the solo on the split and restores the backing tracks.
+
+To save one part, ask “Export the vocal stem as a WAV.” Review **Export Stem WAV** on its own. The `export_stem` tool accepts a track reference and opens a Save dialog. You choose the destination. Cancelling leaves the project unchanged. The tool cannot supply a path.
+
 The same tools are available to agents. The optional boolean arguments to `split_stems` default to false. Omit `region` for the selected clip. The `compare_stem_mix` tool accepts `original`, `instrumental` or `allStems` for `mode` and reuses existing tracks.
 
 ```text

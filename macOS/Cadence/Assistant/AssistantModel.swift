@@ -233,6 +233,9 @@ final class AssistantModel {
       audioHits = []
       return "Added “\(value["title"]?.stringValue ?? "Audio")”. The region is selected. Ask me to split into stems or press Play."
     }
+    if command.name == "export_stem" {
+      return value["saved"] == true ? "Saved the original stem WAV." : "Export cancelled."
+    }
     if let reply = command.reply { return reply }
     if let undone = value["undid"]?.stringValue { return "Undid \(undone)." }
     if let redone = value["redid"]?.stringValue { return "Redid \(redone)." }
@@ -340,7 +343,9 @@ final class AssistantModel {
       Choose the fewest tools (one to three) a music app's assistant needs to do the person's \
       request. It already knows the song's tracks, sections and tempo. Prefer one tool that does \
       the whole job: add_drummer, add_session_player and add_loop make their own tracks.
-      Use studio_action for recording, importing, exporting, Flex, zoom and editing tools. Use set_panel for the mixer or editors.
+      Use set_arrangement to lay out song sections such as an intro, verse or chorus in bars. Use create_track for new instrument or audio tracks.
+      Use add_effect to put reverb, delay, compression or another new effect on a track. Use set_effect to adjust an existing effect.
+      Use export_stem to save one separated track as a WAV. Use studio_action for other exports, recording, importing, Flex, zoom and editing tools. Use set_panel for the mixer or editors.
       search_local_music finds songs in Music. search_public_audio is only for explicit CC0 web searches.
       Tools: \(tools.joined(separator: ", ")).
       """

@@ -22,6 +22,8 @@ Preserve project compatibility where possible. Do not rename serialized project 
 
 Run **make test** for the core, audio engine and app suites, **make ui** for interactive Mac tests, and **make screenshots** to capture demo scenes. The interface tests require an unlocked desktop and Xcode automation access. Close or save any active Cadence sessions first.
 
+The Qwen suite starts a local HTTP server on an ephemeral loopback port. It checks model discovery, the outgoing request, privacy aliases and error handling without starting a model. The MP3 import tests use the original quarter-second synthetic test tone from the decoder suite in commit `83cdd52`. Only the test bundle includes it.
+
 Use mock responses for provider tests. Do not use a paid API request as routine test coverage.
 
 ## Pull requests

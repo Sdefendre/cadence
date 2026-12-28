@@ -24,7 +24,7 @@ public enum StemMixMode: String, Codable, Sendable, CaseIterable {
   }
 }
 
-/// Changes only the mute state needed to compare a source region with its existing split
+/// Changes the mute and solo state needed to compare a source region with its existing split
 /// tracks. It finds the exact sibling stem stack from the names written by `SplitIntoStems`,
 /// so it cannot affect a similarly named recording elsewhere in the song.
 public struct CompareStemMix: EditCommand {
@@ -46,6 +46,9 @@ public struct CompareStemMix: EditCommand {
     }
     let matches = try Self.matchingStems(for: source, in: project)
     project.tracks[location.track].regions[location.region].isMuted = mode != .original
+    for index in Self.comparisonTrackIndices(sourceTrack: location.track, matches: matches, in: project) {
+      project.tracks[index].channel.isSoloed = false
+    }
     for match in matches {
       project.tracks[match.track].channel.isMuted = switch mode {
       case .original: true
@@ -55,9 +58,19 @@ public struct CompareStemMix: EditCommand {
     }
   }
 
+  /// Whether applying `mode` would restore an incomplete comparison. `currentMode` also
+  /// checks the selected comparison's solos, so this does not repeat its matching work.
+  public static func needsApply(_ mode: StemMixMode, for id: Region.ID, in project: Project) -> Bool {
+    currentMode(for: id, in: project) != mode
+  }
+
   /// A custom set of channel mutes has no selected preset.
   public static func currentMode(for id: Region.ID, in project: Project) -> StemMixMode? {
-    guard let source = project.region(withID: id), let stems = try? matchingStems(for: source, in: project) else { return nil }
+    guard let location = project.regionLocation(for: id) else { return nil }
+    let source = project.tracks[location.track].regions[location.region]
+    guard let stems = try? matchingStems(for: source, in: project) else { return nil }
+    guard comparisonTrackIndices(sourceTrack: location.track, matches: stems, in: project)
+      .allSatisfy({ !project.tracks[$0].channel.isSoloed }) else { return nil }
     let muted = stems.filter { project.tracks[$0.track].channel.isMuted }
     if !source.isMuted { return muted.count == stems.count ? .original : nil }
     if muted.isEmpty { return .allStems }
@@ -73,6 +86,45 @@ public struct CompareStemMix: EditCommand {
     return (try? Self.matchingStems(for: region, in: project)) != nil
   }
 
+  /// A stem inside one complete, unambiguous split made by `SplitIntoStems`. This does not
+  /// identify ordinary audio tracks that merely share a stack or a familiar name.
+  public struct StemInfo: Sendable, Equatable {
+    public var sourceRegionID: Region.ID
+    public var trackID: Track.ID
+    public var regionID: Region.ID
+    public var name: String
+
+    public init(sourceRegionID: Region.ID, trackID: Track.ID, regionID: Region.ID, name: String) {
+      self.sourceRegionID = sourceRegionID
+      self.trackID = trackID
+      self.regionID = regionID
+      self.name = name
+    }
+  }
+
+  /// Finds `trackID` in a complete split. `nil` means it is not a stem, or it could not be
+  /// safely associated with exactly one source recording.
+  public static func stemInfo(for trackID: Track.ID, in project: Project) -> StemInfo? {
+    guard let trackIndex = project.trackIndex(for: trackID) else { return nil }
+    let track = project.tracks[trackIndex]
+    guard track.kind == .audio, track.stackID != nil else { return nil }
+    // Only inspect plausible sources. This also runs when the track menu is built.
+    let names = Set(track.regions.compactMap { region -> String? in
+      guard let split = region.name.range(of: " – ", options: .backwards),
+            knownStemNames.contains(region.name[split.upperBound...].lowercased()) else { return nil }
+      return String(region.name[..<split.lowerBound])
+    })
+    guard !names.isEmpty else { return nil }
+    var candidates: [StemInfo] = []
+    for source in project.tracks.lazy.flatMap(\.regions) where names.contains(source.name) {
+      guard let matches = try? matchingStems(for: source, in: project) else { continue }
+      for match in matches where match.track == trackIndex {
+        candidates.append(StemInfo(sourceRegionID: source.id, trackID: trackID, regionID: match.regionID, name: match.name))
+      }
+    }
+    return candidates.count == 1 ? candidates[0] : nil
+  }
+
   /// Resolves the source region for a comparison control. A selected source takes priority.
   /// Selecting one of its stems also works. When a small project contains exactly one complete
   /// split, the control stays useful even after the selection has moved elsewhere.
@@ -80,15 +132,9 @@ public struct CompareStemMix: EditCommand {
     guard project.tracks.contains(where: { $0.stackID != nil && $0.kind == .audio }) else { return nil }
     if let selectedRegionID, isAvailable(for: selectedRegionID, in: project) { return selectedRegionID }
 
-    if let selectedRegionID, let location = project.regionLocation(for: selectedRegionID) {
-      let selected = project.tracks[location.track].regions[location.region]
-      for stem in knownStemNames {
-        let suffix = " – \(stem.capitalized)"
-        guard selected.name.hasSuffix(suffix) else { continue }
-        let name = String(selected.name.dropLast(suffix.count))
-        let candidates = sourceRegions(named: name, in: project)
-        if candidates.count == 1 { return candidates[0] }
-      }
+    if let selectedRegionID, let location = project.regionLocation(for: selectedRegionID),
+       let stem = stemInfo(for: project.tracks[location.track].id, in: project), stem.regionID == selectedRegionID {
+      return stem.sourceRegionID
     }
 
     // Only plausible originals need a full stack lookup. This also keeps a window
@@ -107,17 +153,12 @@ public struct CompareStemMix: EditCommand {
 
   private struct StemMatch {
     var track: Int
+    var regionID: Region.ID
     var name: String
   }
 
   private static let requiredStemNames: Set<String> = ["drums", "bass", "other", "vocals"]
   private static let knownStemNames: Set<String> = requiredStemNames.union(["guitar", "piano"])
-
-  private static func sourceRegions(named name: String, in project: Project) -> [Region.ID] {
-    project.tracks.flatMap(\.regions).compactMap { region in
-      region.name == name && isAvailable(for: region.id, in: project) ? region.id : nil
-    }
-  }
 
   private static func matchingStems(for source: Region, in project: Project) throws -> [StemMatch] {
     guard case .audio = source.content else {
@@ -144,7 +185,7 @@ public struct CompareStemMix: EditCommand {
       guard let region = track.regions.first(where: { $0.name.hasPrefix(prefix) && $0.start == source.start && $0.length == source.length }) else { continue }
       let name = String(region.name.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
       guard knownStemNames.contains(name) else { continue }
-      groups[stackID, default: []].append(StemMatch(track: trackIndex, name: name))
+      groups[stackID, default: []].append(StemMatch(track: trackIndex, regionID: region.id, name: name))
     }
     let complete = groups.values.filter { group in
       let names = Set(group.map(\.name))
@@ -156,6 +197,23 @@ public struct CompareStemMix: EditCommand {
         : "Several stem stacks match this recording. Rename the extra stack before comparing.")
     }
     return complete[0]
+  }
+
+  /// The source, each matching stem, and only the folder stacks that route this comparison.
+  /// A comparison must clear their solos to make its three promised mixes audible, while
+  /// leaving a solo on a reference track or another split untouched.
+  private static func comparisonTrackIndices(sourceTrack: Int, matches: [StemMatch], in project: Project) -> Set<Int> {
+    var indices: Set<Int> = [sourceTrack]
+    for match in matches {
+      indices.insert(match.track)
+      if let stackID = project.tracks[match.track].stackID, let index = project.trackIndex(for: stackID) {
+        indices.insert(index)
+      }
+    }
+    if let stackID = project.tracks[sourceTrack].stackID, let index = project.trackIndex(for: stackID) {
+      indices.insert(index)
+    }
+    return indices
   }
 }
 
