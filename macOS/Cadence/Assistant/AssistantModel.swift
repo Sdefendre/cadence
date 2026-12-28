@@ -87,7 +87,7 @@ final class AssistantModel {
     init(_ window: ProjectWindowModel) {
       selectedTracks = window.selectedTrackIDs
       primaryTrack = window.selectedTrackID
-      project = window.project
+      project = window.document.projectIncludingOpenPluginStates()
       workspace = window.workspaceState
     }
   }
@@ -180,6 +180,7 @@ final class AssistantModel {
     actions = []
     calls = [:]
     lastFailure = nil
+    draftFailures = [:]
     expected = Snapshot(window)
     task = Task { [weak self, weak window] in
       guard let self else { return }
@@ -361,6 +362,9 @@ final class AssistantModel {
   @ObservationIgnored private var calls: [String: String] = [:]
   /// Why this request's last failed call failed.
   @ObservationIgnored private var lastFailure: String?
+  /// A corrected on-device call resolves its own error. A later unrelated call
+  /// cannot silently convert an incomplete batch into a success.
+  @ObservationIgnored private var draftFailures: [String: String] = [:]
 
   /// Runs one of the model's tool calls on the window, as an MCP agent's would run.
   private func call(_ name: String, arguments: [String: AgentValue], in window: ProjectWindowModel) async throws -> String {
@@ -378,10 +382,12 @@ final class AssistantModel {
     let result: String
     do {
       result = Self.shortened(try await execute(ProducerCommand(name: name, arguments: arguments), in: window), to: 800)
-      if window.producerHost == nil { lastFailure = nil }
+      draftFailures[name] = nil
+      lastFailure = draftFailures.values.first
     } catch is CancellationError {
       throw CancellationError()
     } catch {
+      if window.producerHost != nil { draftFailures[name] = error.localizedDescription }
       lastFailure = error.localizedDescription
       result = "That didn't work: \(error.localizedDescription)"
     }

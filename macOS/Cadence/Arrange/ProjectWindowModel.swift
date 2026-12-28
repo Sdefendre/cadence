@@ -319,9 +319,10 @@ final class ProjectWindowModel {
   init(document: CadenceDocument, producerHost: ProjectWindowModel? = nil) {
     self.producerHost = producerHost
     self.document = document
-    engine = PlaybackEngine(project: document.editor.project) { [weak document] file in
-      document?.url(for: file)
-    }
+    engine = PlaybackEngine(
+      project: document.editor.project,
+      locateAudioFile: { [weak document] file in document?.url(for: file) },
+      inputMonitoringEnabled: producerHost == nil)
     selectedTrackID = document.editor.project.tracks.first?.id
     if let producerHost {
       selectedTrackID = producerHost.selectedTrackID

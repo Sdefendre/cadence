@@ -82,6 +82,36 @@ struct ProducerTransactionTests {
     #expect(FileManager.default.fileExists(atPath: realFile.path))
   }
 
+  @Test func openPluginChangesSeedTheDraftAndSurviveUndo() throws {
+    let plugin = PluginReference(componentType: 0, componentSubType: 0, componentManufacturer: 0,
+                                 name: "Test insert", state: Data([1]))
+    var project = Project()
+    project.stereoOutInserts = [plugin]
+    let window = ProjectWindowModel(document: CadenceDocument(project: project))
+    defer { window.engine.shutDown() }
+    let undo = UndoManager()
+    undo.groupsByEvent = false
+    window.undoManager = undo
+    let current = SetPluginState(Data([2]), forPlugin: plugin.id, on: Project.stereoOutID)
+    window.document.openPluginStates = { [current] }
+    let tx = try ProducerTransaction(window)
+    defer { tx.close() }
+    #expect(tx.draft.project.stereoOutInserts.first?.state == Data([2]))
+    let proposed = SetPluginState(Data([3]), forPlugin: plugin.id, on: Project.stereoOutID)
+    try tx.draft.performEdit(proposed, named: "Adjust effect")
+    window.document.openPluginStates = { [SetPluginState(Data([4]), forPlugin: plugin.id, on: Project.stereoOutID)] }
+    #expect(throws: AgentError.self) { try tx.commit() }
+    #expect(window.project == project)
+    window.document.openPluginStates = { [current] }
+    undo.beginUndoGrouping()
+    try tx.commit()
+    undo.endUndoGrouping()
+    #expect(window.project.stereoOutInserts.first?.state == Data([3]))
+    undo.undo()
+    #expect(window.project.stereoOutInserts.first?.state == Data([2]))
+    #expect(!undo.canUndo)
+  }
+
   @Test func cancelledProposalNeverCommits() async throws {
     let window = ProjectWindowModel(document: CadenceDocument(project: Project()))
     defer { window.engine.shutDown() }

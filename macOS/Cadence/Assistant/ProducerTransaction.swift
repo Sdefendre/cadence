@@ -23,7 +23,7 @@ final class ProducerTransaction {
     guard !window.engine.isRecording else { throw AgentError.notPossible("Stop recording before applying a proposal.") }
     live = window
     before = .init(window)
-    draft = ProjectWindowModel(document: window.document.makeProducerDraft(), producerHost: window)
+    draft = ProjectWindowModel(document: window.document.makeProducerDraft(from: before.project), producerHost: window)
   }
 
   func checkCurrent() throws {
@@ -34,7 +34,17 @@ final class ProducerTransaction {
   func commit() throws {
     try checkCurrent()
     if before.project != draft.project {
-      try live.document.editor.perform(ApplyProposal(project: draft.project), undoManager: live.undoManager)
+      // Settle the live plug-in controls as the undo baseline, just as the
+      // single set_effect path does. Nothing here suspends or opens an undo group.
+      let editor = live.document.editor
+      let stored = editor.project
+      if stored != before.project { editor.load(before.project) }
+      do {
+        try editor.perform(ApplyProposal(project: draft.project), undoManager: live.undoManager)
+      } catch {
+        if stored != before.project { editor.load(stored) }
+        throw error
+      }
       live.document.adoptAudio(from: draft.document)
       committed = true
       live.projectDidChange()

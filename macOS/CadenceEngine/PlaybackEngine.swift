@@ -82,6 +82,11 @@ public final class PlaybackEngine {
   @ObservationIgnored private var stereoOut: ChannelNodes?
   /// Plays audio input through the tracks that monitor it, while any do.
   @ObservationIgnored private var inputMonitor: InputMonitor?
+  /// Draft engines retain each track's monitoring choice in their project, but must never
+  /// acquire the real audio input. This is fixed for the engine's lifetime.
+  @ObservationIgnored let inputMonitoringEnabled: Bool
+  /// Kept internal for the engine's focused safety test.
+  var isInputMonitoring: Bool { inputMonitor != nil || isStartingInputMonitor }
   @ObservationIgnored private var isStartingInputMonitor = false
   /// Set when monitoring couldn't start, so it isn't retried on every edit; cleared when no
   /// track is monitoring.
@@ -145,7 +150,12 @@ public final class PlaybackEngine {
     var latency: Double = 0
   }
 
-  public init(project: Project, locateAudioFile: @escaping AudioFileLocator) {
+  public init(
+    project: Project,
+    locateAudioFile: @escaping AudioFileLocator,
+    inputMonitoringEnabled: Bool = true
+  ) {
+    self.inputMonitoringEnabled = inputMonitoringEnabled
     self.project = project.playingFreezeFiles { Self.exists($0, locateAudioFile) }.mixingFoldersAndVCAs().droppingMissingSidechains()
     volumeOffsets = project.mixOffsets
     ownVolumes = Dictionary(uniqueKeysWithValues: project.tracks.map { ($0.id, $0.channel.volume) })
@@ -452,6 +462,16 @@ public final class PlaybackEngine {
   /// permission to use the input and turns it on, which restarts the engine. With no track
   /// monitoring, the input is let go.
   private func syncInputMonitoring() {
+    // A producer draft can contain input-monitored tracks from its source project. It is
+    // intentionally playback-only: do not request microphone permission, prepare an input,
+    // or attach an InputMonitor, including after subsequent project updates.
+    guard inputMonitoringEnabled else {
+      inputMonitor?.detach()
+      inputMonitor = nil
+      isStartingInputMonitor = false
+      inputMonitorFailed = false
+      return
+    }
     let monitored = project.tracks.compactMap { track -> (id: Track.ID, input: AudioInputSelection, destination: AVAudioMixerNode)? in
       guard track.kind == .audio, track.isInputMonitored, !track.isFrozen, let channel = mixerChannels[track.id] else { return nil }
       return (track.id, track.channel.audioInput ?? .defaultInput, channel.input)

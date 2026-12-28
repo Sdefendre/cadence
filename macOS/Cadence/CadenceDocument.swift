@@ -49,8 +49,8 @@ final class CadenceDocument: Document {
   }
 
   /// A proposal may read existing assets, but all new renders go into its own folder.
-  func makeProducerDraft() -> CadenceDocument {
-    let draft = CadenceDocument(project: editor.project, configuration: configuration)
+  func makeProducerDraft(from snapshot: Project) -> CadenceDocument {
+    let draft = CadenceDocument(project: snapshot, configuration: configuration)
     draft.stagedAudio = stagedAudio
     draft.stagingDirectory = stagingDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
     return draft
@@ -200,12 +200,20 @@ final class CadenceDocument: Document {
     }
   }
 
+  /// Plug-in editors can have newer settings than the stored project. Use the same
+  /// snapshot for saving, proposal validation and the pre-edit state used by Undo.
   @MainActor
-  func snapshot(contentType: UTType) async throws -> sending ProjectSnapshot {
+  func projectIncludingOpenPluginStates() -> Project {
     var project = editor.project
     for capture in openPluginStates?() ?? [] {
       try? capture.apply(to: &project)
     }
+    return project
+  }
+
+  @MainActor
+  func snapshot(contentType: UTType) async throws -> sending ProjectSnapshot {
+    let project = projectIncludingOpenPluginStates()
     var staged: [String: URL] = [:]
     for file in project.audioFiles {
       if let url = stagedAudio[file.id] {
