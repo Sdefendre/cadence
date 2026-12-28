@@ -105,4 +105,78 @@ struct TimelineEditTests {
     #expect(project.tempoMap.tempo(at: verse.start) == 100 && project.tempoMap.tempo(at: bar) == 140)
     #expect(project.chords.last { $0.position <= verse.start }?.chord.description == "F")
   }
+
+  // MARK: - Loops
+
+  /// Eight bars with a two-bar riff looped through them (its notes are bar 1's C and bar 2's
+  /// D) and a pad in bars 5–8.
+  private func loopedSong(loopedLength: Tick? = Tick(3840) * 8) -> Project {
+    let notes = [60, 62].enumerated().map { MIDINote(pitch: $1, start: bar * Int64($0), length: Tick(960)) }
+    let riff = Region(
+      name: "Riff", start: .zero, length: bar * 2, content: .midi(MIDISequence(notes: notes)), isLooped: true, loopedLength: loopedLength)
+    let pad = Region(name: "Pad", start: bar * 4, length: bar * 4, content: .midi(MIDISequence()))
+    var project = Project(tracks: [
+      Track(name: "Keys", kind: .softwareInstrument, regions: [riff]), Track(name: "Pad", kind: .softwareInstrument, regions: [pad]),
+    ])
+    project.endPosition = bar * 8
+    return project
+  }
+
+  /// The riff's note in each bar ("-" where it's silent).
+  private func riff(_ project: Project, bars: Int) -> String {
+    var heard = Array(repeating: "-", count: bars)
+    for region in project.playedRegions(of: project.tracks[0]) {
+      for note in region.playedNotes where note.start >= .zero && note.start < region.length {
+        let index = Int((region.start + note.start).rawValue / bar.rawValue)
+        if index < bars { heard[index] = note.pitch == 60 ? "C" : "D" }
+      }
+    }
+    return heard.joined()
+  }
+
+  @Test(arguments: [true, false]) func silenceInterruptsALoop(hasLoopEnd: Bool) throws {
+    var project = hasLoopEnd ? loopedSong() : loopedSong(loopedLength: nil)
+    #expect(riff(project, bars: 8) == "CDCDCDCD")
+    try InsertSilence((bar * 4)..<(bar * 6)).apply(to: &project)
+    project.endPosition = bar * 12
+    #expect(riff(project, bars: 12) == "CDCD--CDCD--", "It carries on after the silence, for as long as before")
+  }
+
+  @Test func silenceInsideARepeatPicksUpWhereItLeftOff() throws {
+    var project = loopedSong()
+    try InsertSilence((bar * 3)..<(bar * 4)).apply(to: &project)
+    project.endPosition = bar * 12
+    #expect(riff(project, bars: 12) == "CDC-DCDCD---")
+    // Inside the region itself, before it first repeats.
+    project = loopedSong()
+    try InsertSilence(bar..<(bar * 2)).apply(to: &project)
+    project.endPosition = bar * 12
+    #expect(riff(project, bars: 12) == "C-DCDCDCD---")
+  }
+
+  @Test func cuttingASectionShortensTheLoopsThroughIt() throws {
+    var project = loopedSong()
+    try CutSection((bar * 2)..<(bar * 5)).apply(to: &project)
+    #expect(riff(project, bars: 8) == "CDDCD---", "What played after the cut still does, and stops with the song")
+  }
+
+  @Test func repeatingASectionRepeatsTheLoopsThroughIt() throws {
+    var project = loopedSong()
+    try RepeatSection((bar * 4)..<(bar * 6)).apply(to: &project)
+    project.endPosition = bar * 12
+    #expect(riff(project, bars: 12) == "CDCDCDCDCD--")
+  }
+
+  @Test func movedSectionsTakeTheirPartOfALoop() throws {
+    var project = loopedSong()
+    project.tracks[0].regions[0].start = bar * 2
+    project.tracks[0].regions[0].loopedLength = nil
+    project.arrangement = [
+      ArrangementSection(name: "Intro", start: .zero, length: bar * 2), ArrangementSection(name: "Verse", start: bar * 2, length: bar * 4),
+      ArrangementSection(name: "Outro", start: bar * 6, length: bar * 2),
+    ]
+    #expect(riff(project, bars: 8) == "--CDCDCD")
+    try MoveArrangementSection(section("Outro", in: project).id, toIndex: 0).apply(to: &project)
+    #expect(riff(project, bars: 8) == "CD--CDCD", "The Intro is still silent")
+  }
 }
