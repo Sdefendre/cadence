@@ -15,6 +15,9 @@ public final class LoopPreviewEngine {
   private let player = AVAudioPlayerNode()
   private let timePitch = AVAudioUnitTimePitch()
   private var connectedFormat: AVAudioFormat?
+  /// AVAudioPlayerNode reads a scheduled file after this method returns, so keep the selected
+  /// source alive until it stops or naturally finishes.
+  private var scheduledFile: AVAudioFile?
   /// Counts previews, so a finished one-shot's callback doesn't stop a newer preview.
   private var generation = 0
   /// Called on the main actor when a one-shot finishes playing by itself.
@@ -40,6 +43,49 @@ public final class LoopPreviewEngine {
     guard frames > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return }
     try file.read(into: buffer, frameCount: frames)
 
+    try prepare(format: format, rate: rate, semitones: semitones, deviceUID: deviceUID)
+    generation += 1
+    let current = generation
+    if loops {
+      player.scheduleBuffer(buffer, at: nil, options: .loops)
+    } else {
+      player.scheduleBuffer(buffer, at: nil, options: [], completionCallbackType: .dataPlayedBack) { [weak self] _ in
+        Task { @MainActor [weak self] in
+          guard let self, self.generation == current else { return }
+          self.onFinish?()
+        }
+      }
+    }
+    try player.playAudio()
+  }
+
+  /// Plays one range of a recording once. This is used while a source region is separating,
+  /// so its preview remains independent of the project's transport and mixer state.
+  public func play(
+    _ url: URL, startingAt frame: Int64, frames: Int64, rate: Double = 1,
+    semitones: Int = 0, deviceUID: String?
+  ) throws {
+    stop()
+    let file = try AVAudioFile(forReading: url)
+    let start = max(0, min(AVAudioFramePosition(frame), file.length))
+    let length = min(max(0, AVAudioFramePosition(frames)), file.length - start)
+    guard length > 0 else { return }
+    try prepare(format: file.processingFormat, rate: rate, semitones: semitones, deviceUID: deviceUID)
+    generation += 1
+    let current = generation
+    scheduledFile = file
+    player.scheduleSegment(file, startingFrame: start, frameCount: AVAudioFrameCount(min(length, AVAudioFramePosition(UInt32.max))), at: nil,
+                           completionCallbackType: .dataPlayedBack) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        guard let self, self.generation == current else { return }
+        self.scheduledFile = nil
+        self.onFinish?()
+      }
+    }
+    try player.playAudio()
+  }
+
+  private func prepare(format: AVAudioFormat, rate: Double, semitones: Int, deviceUID: String?) throws {
     if connectedFormat != format {
       engine.disconnectNodeOutput(player)
       engine.disconnectNodeOutput(timePitch)
@@ -59,25 +105,12 @@ public final class LoopPreviewEngine {
       engine.prepare()
       try engine.start()
     }
-
-    generation += 1
-    let current = generation
-    if loops {
-      player.scheduleBuffer(buffer, at: nil, options: .loops)
-    } else {
-      player.scheduleBuffer(buffer, at: nil, options: [], completionCallbackType: .dataPlayedBack) { [weak self] _ in
-        Task { @MainActor [weak self] in
-          guard let self, self.generation == current else { return }
-          self.onFinish?()
-        }
-      }
-    }
-    try player.playAudio()
   }
 
   public func stop() {
     generation += 1
     player.stop()
+    scheduledFile = nil
   }
 
   /// Stops the engine too, releasing the output device.

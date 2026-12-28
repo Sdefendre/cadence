@@ -168,7 +168,7 @@ extension ProjectWindowModel: StudioSession {
     }
     guard let target, case .audio = target.content else { throw AgentError.notPossible("Select one audio region to split.") }
     if producerHost == nil { engine.stop() }
-    let dialog = StemSplitModel(regionID: target.id)
+    let dialog = makeStemSplitModel(regionID: target.id)
     dialog.muteVocals = muteVocals
     dialog.sixStems = sixStems
     stemSplit = dialog
