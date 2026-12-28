@@ -213,7 +213,7 @@ Use it to remix a song, practise along with one part removed, sample a drum brea
 1. Select one audio region.
 2. Choose **Track › Split into Stems…**.
 3. Choose **4 stems** or **6 stems**. Leave **Mute the original region** on (so the stems play instead), or turn it off. Turn on **Mute the vocal track** when you want an instrumental starting point. Then click **Split**.
-4. Watch the progress bar or click **Cancel** to stop. Longer recordings take more time.
+4. Click **Play Original** before or during separation to preview the source region. It plays the selected part of the original file, bypassing the mixer. **Stop Original** stops the preview and leaves separation running. **Cancel** stops both. The preview also stops when separation finishes.
 
 When it's done, a folder stack named after the region appears below its track. It holds four or six new audio tracks, one per stem, each with a region where the original was. Undo removes them all in one step. Each stem is a full-quality audio file in the song, so you can edit, mix, process and bounce it like any recording.
 
@@ -227,7 +227,13 @@ After a complete split, the left side of the track header replaces its **Tracks*
 | **Instrumental** | Mutes the source region and the vocal stem. The other stems play. |
 | **All Stems** | Mutes the source region and plays every stem. |
 
-Select the original region or any stem to identify the stack. If a small project has exactly one complete split, the controls also find it without a selection. Cadence does not split again, alter faders, effects, solo state, or unrelated tracks. It also respects a mute or solo you already set on the source track or stack, so a comparison can remain silent until you clear that mix control. The controls stay hidden when more than one matching complete stack would make the choice ambiguous. Each comparison is one undo step.
+Select the original region or any stem to identify the stack. If a small project has exactly one complete split, the controls also find it without a selection. Choosing a comparison clears solos on that source, its separated tracks and their parent stacks. It keeps faders, effects and unrelated tracks as you set them. Muted source channels, muted folders and solos elsewhere in the project can still affect what you hear. The controls stay hidden when more than one matching complete stack would make the choice ambiguous. Each comparison is one undo step.
+
+To hear a single part, click **S** on its track header or mixer strip. Soloing a muted stem also unmutes it. For example, click **S** on Vocals while listening to Instrumental, then click **Instrumental** again to return to the backing tracks.
+
+### Exporting one separated WAV
+
+Right-click a stem track header, choose **Export Stem WAV…**, and pick a file in the Save dialog. You can export a muted stem. Cadence copies the separated WAV at its original quality, without channel effects, edits or fader changes. Your mix stays the same. The command appears for a track Cadence can match to a complete split with an available WAV. For processed tracks or a timeline range, use [Export All Tracks as Audio Files](09-library-bounce-files-settings.md#exporting-every-track-as-its-own-file).
 
 The separation runs entirely on your Mac. Cadence fetches and SHA-256 verifies both checkpoints during the build. Audio stays on this Mac.
 
