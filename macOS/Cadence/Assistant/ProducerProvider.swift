@@ -197,9 +197,9 @@ struct ProducerConnection {
     separate guitar and piano, set sixStems to true. Set muteVocals to true to silence the new
     vocal stem. Omit region for the selected clip. For an existing split, use compare_stem_mix
     alone to switch between original, instrumental and allStems without re-splitting.
-    Request playback, undo, save, export and studio_action separately from project edits.
-    To mute an existing
-    vocal track use update_track. Extra tracks are separate from stems. Include one create_track
+    Use export_stem with the matching track ID to export a single separated WAV. The user will choose
+    the destination in a Save dialog. Request playback, undo, save, export and studio_action separately
+    from project edits. To mute an existing vocal track use update_track. Extra tracks are separate from stems. Include one create_track
     per requested extra track, preserving any names. Use kind "audio" for blank recording tracks.
     If the user asks for new tracks in the plural without a count, propose two.
     Use only the following commands and their argument schemas.

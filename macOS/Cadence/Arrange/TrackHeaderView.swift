@@ -326,6 +326,9 @@ private struct TrackHeaderView: View, Equatable {
       Divider()
       Button("Rename Track", action: beginRename)
       stackMenuItems
+      if model.canExportStem(track.id) {
+        Button("Export Stem WAV…") { model.showStemExporter(track.id) }
+      }
       if track.canFreeze {
         Button(track.isFrozen ? "Unfreeze Track" : freezeProgress == nil ? "Freeze Track" : "Stop Freezing") {
           model.toggleFreeze(track.id)

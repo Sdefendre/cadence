@@ -15,7 +15,7 @@ final class ProducerTransaction {
   /// These commands affect playback, disk, history, external services or UI outside
   /// the project. They must run alone, never halfway through a batch.
   static let standalone: Set<String> = [
-    "play", "stop", "undo", "redo", "save", "bounce", "studio_action", "set_panel", "seek",
+    "play", "stop", "undo", "redo", "save", "bounce", "export_stem", "studio_action", "set_panel", "seek",
     "import_local_music", "import_public_audio", "search_local_music", "search_public_audio"
   ]
 

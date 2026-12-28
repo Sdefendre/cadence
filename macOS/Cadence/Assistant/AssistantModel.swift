@@ -233,6 +233,9 @@ final class AssistantModel {
       audioHits = []
       return "Added “\(value["title"]?.stringValue ?? "Audio")”. The region is selected. Ask me to split into stems or press Play."
     }
+    if command.name == "export_stem" {
+      return value["saved"] == true ? "Saved the original stem WAV." : "Export cancelled."
+    }
     if let reply = command.reply { return reply }
     if let undone = value["undid"]?.stringValue { return "Undid \(undone)." }
     if let redone = value["redid"]?.stringValue { return "Redid \(redone)." }

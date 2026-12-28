@@ -14,6 +14,7 @@ public protocol StudioSession: AgentSession {
   func runStudioAction(_ action: StudioAction) async throws
   func splitRecording(_ regionID: Region.ID?, muteVocals: Bool, sixStems: Bool) async throws -> [Track]
   func compareStemMix(_ mode: StemMixMode) throws
+  func requestStemExport(_ trackID: Track.ID) throws -> Bool
 }
 
 public enum StudioPanel: String, CaseIterable, Sendable {
@@ -58,7 +59,7 @@ extension AgentToolbox {
   ]
 
   static let studioTools: [AgentTool] = [
-    workspace, setPanel, selectItems, seek, studioAction, splitStems, compareStemMix, audioEnvelope
+    workspace, setPanel, selectItems, seek, studioAction, splitStems, compareStemMix, exportStem, audioEnvelope
   ]
 
   private static func studio(_ session: any AgentSession) throws -> any StudioSession {
@@ -165,6 +166,16 @@ extension AgentToolbox {
     let mode = try args.choice("mode", StemMixMode.self)
     try studio(session).compareStemMix(mode)
     return ["mode": .string(mode.rawValue)]
+  }
+
+  static let exportStem = AgentTool(
+    name: "export_stem", title: "Export Stem WAV",
+    description: "Open the Save dialog for one separated track’s original WAV, even when muted. Request separately. Only the user chooses a destination.",
+    properties: ["track": Schema.track], required: ["track"]
+  ) { args, session in
+    let track = try args.track("track", in: session.project)
+    let saved = try studio(session).requestStemExport(track.id)
+    return ["saved": .bool(saved)]
   }
 
   static let audioEnvelope = AgentTool(
