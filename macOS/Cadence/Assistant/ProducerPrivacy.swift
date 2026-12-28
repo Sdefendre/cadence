@@ -16,23 +16,56 @@ enum ProducerPrivacy {
     /// avoids ambiguity for duplicated recording names and makes provider commands
     /// deterministic without exposing the local name.
     fileprivate let aliasesToTrackReferences: [String: String]
+    fileprivate let aliasesToSectionReferences: [String: String]
+    fileprivate let aliasesToRegionReferences: [String: String]
 
     func restore(_ response: (reply: String, commands: [ProducerCommand])) -> (reply: String, commands: [ProducerCommand]) {
       (response.reply, response.commands.map { command in
         var command = command
-        for key in ["track", "tracks"] {
-          guard let value = command.arguments[key] else { continue }
-          command.arguments[key] = restoreTrackReferences(value)
+        for key in ["track", "tracks", "aux", "output"] {
+          if let value = command.arguments[key] {
+            command.arguments[key] = restoreReferences(value, from: aliasesToTrackReferences)
+          }
+        }
+        for key in sectionReferenceKeys(for: command.name) {
+          if let value = command.arguments[key] {
+            command.arguments[key] = restoreReferences(value, from: aliasesToSectionReferences)
+          }
+        }
+        for key in ["region", "regions"] {
+          if let value = command.arguments[key] {
+            command.arguments[key] = restoreReferences(value, from: aliasesToRegionReferences)
+          }
+        }
+        if ["add_automation", "clear_automation"].contains(command.name),
+           case .string(let parameter)? = command.arguments["parameter"] {
+          let pieces = parameter.split(separator: ":", maxSplits: 1)
+          if pieces.count == 2, pieces[0].trimmingCharacters(in: .whitespaces).lowercased() == "send" {
+            let alias = String(pieces[1]).trimmingCharacters(in: .whitespaces)
+            if let reference = aliasesToTrackReferences[alias.lowercased()] {
+              command.arguments["parameter"] = .string("send:\(reference)")
+            }
+          }
         }
         return command
       })
     }
 
-    private func restoreTrackReferences(_ value: AgentValue) -> AgentValue {
+    private func restoreReferences(_ value: AgentValue, from aliases: [String: String]) -> AgentValue {
       switch value {
-      case .string(let alias): .string(aliasesToTrackReferences[alias.lowercased()] ?? alias)
-      case .array(let aliases): .array(aliases.map(restoreTrackReferences))
+      case .string(let alias): .string(aliases[alias.lowercased()] ?? alias)
+      case .array(let values): .array(values.map { restoreReferences($0, from: aliases) })
       default: value
+      }
+    }
+
+    /// These tools accept existing arrangement sections. `set_arrangement.sections`
+    /// deliberately is not listed: those are new names chosen by the model.
+    private func sectionReferenceKeys(for command: String) -> [String] {
+      switch command {
+      case "set_chords": return ["section"]
+      case "add_drummer", "add_session_player", "edit_session_part": return ["sections"]
+      default: return []
       }
     }
   }
@@ -40,9 +73,34 @@ enum ProducerPrivacy {
   static func summary(_ value: AgentValue) -> AgentValue { makeSummary(value).value }
 
   static func makeSummary(_ value: AgentValue) -> Summary {
-    var aliases = Aliases()
+    // A typed name must never be rewritten as the ID of some other item.
+    var aliases = Aliases(reserved: localNames(in: value))
     let value = clean(value, aliases: &aliases, location: .root)
-    return Summary(value: value, aliasesToTrackReferences: aliases.trackReferencesByAlias)
+    return Summary(
+      value: value,
+      aliasesToTrackReferences: aliases.trackReferencesByAlias,
+      aliasesToSectionReferences: aliases.sectionReferencesByAlias,
+      aliasesToRegionReferences: aliases.regionReferencesByAlias
+    )
+  }
+
+  private static func localNames(in value: AgentValue) -> Set<String> {
+    switch value {
+    case .array(let items): return items.reduce(into: []) { $0.formUnion(localNames(in: $1)) }
+    case .object(let object):
+      var names = Set<String>()
+      for (key, item) in object {
+        if key == "name", let name = item.stringValue { names.insert(normalized(name)) }
+        names.formUnion(localNames(in: item))
+      }
+      return names
+    default: return []
+    }
+  }
+
+  private static func normalized(_ name: String) -> String {
+    name.trimmingCharacters(in: .whitespacesAndNewlines)
+      .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
   }
 
   private enum Location: Equatable {
@@ -53,24 +111,29 @@ enum ProducerPrivacy {
     var tracks: [String: String] = [:]
     var tracksByID: [String: String] = [:]
     var trackReferencesByAlias: [String: String] = [:]
-    var trackCounts: [String: Int] = [:]
-    var regionCount = 0
-    var sectionCount = 0
+    var sectionReferencesByAlias: [String: String] = [:]
+    var regionReferencesByAlias: [String: String] = [:]
+    var reserved: Set<String>
+    var counts: [String: Int] = [:]
     var markerCount = 0
+
+    mutating func next(_ prefix: String, numbered: Bool = true) -> String {
+      while true {
+        let index = counts[prefix, default: 0] + 1
+        counts[prefix] = index
+        let candidate = !numbered && index == 1 ? prefix : "\(prefix) \(index)"
+        if reserved.insert(normalized(candidate)).inserted { return candidate }
+      }
+    }
 
     mutating func track(for object: [String: AgentValue]) -> String {
       let kind = object["kind"]?.stringValue ?? "track"
       let rawName = object["name"]?.stringValue ?? ""
-      let role = kind == "audio" ? stemRole(in: rawName) : nil
       let alias: String
-      if let role {
-        let prefix = "\(role) stem"
-        trackCounts[prefix, default: 0] += 1
-        alias = trackCounts[prefix] == 1 ? prefix : "\(prefix) \(trackCounts[prefix]!)"
+      if kind == "audio", let role = stemRole(in: rawName) {
+        alias = next("\(role) stem", numbered: false)
       } else if kind == "aux", rawName.localizedCaseInsensitiveContains("stem") {
-        let prefix = "Stem folder"
-        trackCounts[prefix, default: 0] += 1
-        alias = trackCounts[prefix] == 1 ? prefix : "\(prefix) \(trackCounts[prefix]!)"
+        alias = next("Stem folder", numbered: false)
       } else {
         let prefix: String = switch kind {
         case "audio": "Audio track"
@@ -78,14 +141,29 @@ enum ProducerPrivacy {
         case "instrument": "Instrument track"
         default: "Track"
         }
-        trackCounts[prefix, default: 0] += 1
-        alias = "\(prefix) \(trackCounts[prefix]!)"
+        alias = next(prefix)
       }
       // Prefer stable IDs. For name-only summaries an ambiguous selection must
       // never point to a different track just because it came first.
       if let id = object["id"]?.stringValue { tracksByID[id] = alias }
       tracks[rawName] = tracks[rawName] == nil ? alias : "Selected track"
       trackReferencesByAlias[alias.lowercased()] = object["id"]?.stringValue ?? rawName
+      return alias
+    }
+
+    func trackAlias(for reference: String) -> String? {
+      tracksByID[reference] ?? tracks[reference]
+    }
+
+    mutating func section(for object: [String: AgentValue]) -> String {
+      let alias = next("Section")
+      sectionReferencesByAlias[alias.lowercased()] = object["id"]?.stringValue ?? alias
+      return alias
+    }
+
+    mutating func region(for object: [String: AgentValue]) -> String {
+      let alias = next("Audio region")
+      regionReferencesByAlias[alias.lowercased()] = object["id"]?.stringValue ?? alias
       return alias
     }
 
@@ -113,10 +191,12 @@ enum ProducerPrivacy {
     if object["kind"] != nil, object["regions"] != nil { resolvedLocation = .track }
     else if object["type"] != nil, object["start"] != nil, object["end"] != nil { resolvedLocation = .region }
     else if object["bars"] != nil, object["start"] != nil, object["end"] != nil { resolvedLocation = .section }
-    else { resolvedLocation = location }
+    else { resolvedLocation = location == .track || location == .region || location == .section ? .other : location }
 
     var result: [String: AgentValue] = [:]
     let trackAlias = resolvedLocation == .track ? aliases.track(for: object) : nil
+    let sectionAlias = resolvedLocation == .section ? aliases.section(for: object) : nil
+    let regionAlias = resolvedLocation == .region ? aliases.region(for: object) : nil
     // Swift dictionaries do not promise key order. Resolve track aliases before
     // workspace.selectedTracks so the provider sees stable aliases every time.
     if location == .root, let tracks = object["tracks"] {
@@ -136,11 +216,9 @@ enum ProducerPrivacy {
         case .track:
           result[key] = .string(trackAlias ?? "Track")
         case .region:
-          aliases.regionCount += 1
-          result[key] = .string("Audio region \(aliases.regionCount)")
+          result[key] = .string(regionAlias ?? "Audio region")
         case .section:
-          aliases.sectionCount += 1
-          result[key] = .string("Section \(aliases.sectionCount)")
+          result[key] = .string(sectionAlias ?? "Section")
         case .marker:
           aliases.markerCount += 1
           result[key] = .string("Marker \(aliases.markerCount)")
@@ -157,6 +235,12 @@ enum ProducerPrivacy {
           guard let name = entry.stringValue else { return clean(entry, aliases: &aliases, location: .workspace) }
           return .string(aliases.tracks[name] ?? "Selected track")
         })
+      case "output", "to":
+        if let reference = value.stringValue {
+          result[key] = .string(aliases.trackAlias(for: reference) ?? "Routing destination")
+        } else {
+          result[key] = clean(value, aliases: &aliases, location: resolvedLocation)
+        }
       case "markers":
         result[key] = clean(value, aliases: &aliases, location: .marker)
       case "sections":

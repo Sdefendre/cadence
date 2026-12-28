@@ -102,4 +102,57 @@ struct ProducerPrivacyTests {
     #expect(response.commands[0].arguments["track"] == "track-two")
     #expect(response.commands[1].arguments["tracks"] == .array([.string("track-three"), .string("track-four")]))
   }
+
+  @Test func existingNamesCannotBeShadowedByAliases() {
+    let song: AgentValue = [
+      "tracks": [
+        ["id": "first-id", "name": "Private take", "kind": "audio", "regions": 1],
+        ["id": "second-id", "name": "Audio Track 1", "kind": "audio", "regions": 0],
+      ],
+      "sections": [["id": "intro-id", "name": "Section 1", "start": "1", "end": "4", "bars": 3]]
+    ]
+    let summary = ProducerPrivacy.makeSummary(song)
+    let commands = summary.restore(("", [
+      ProducerCommand(name: "update_track", arguments: ["track": "Audio track 1", "mute": true]),
+      ProducerCommand(name: "update_track", arguments: ["track": "Audio track 2", "mute": true]),
+      ProducerCommand(name: "set_chords", arguments: ["section": "Section 1"]),
+    ])).commands
+    #expect(commands[0].arguments["track"] == "Audio track 1")
+    #expect(commands[1].arguments["track"] == "first-id")
+    #expect(commands[2].arguments["section"] == "Section 1")
+  }
+
+  @Test func restoresExistingTrackAndSectionReferencesWithoutChangingNewNames() {
+    let project: AgentValue = [
+      "name": "Demo",
+      "tracks": [
+        ["id": "audio-id", "name": "Lead", "kind": "audio", "regions": 1, "output": "Delay"],
+        ["id": "aux-id", "name": "Delay", "kind": "aux", "regions": 0, "output": "Lead",
+         "sends": [["to": "Lead", "levelDb": -8]]],
+      ],
+      "sections": [
+        ["id": "verse-id", "name": "Verse", "start": "1:1", "end": "9:1", "bars": 8],
+        ["id": "chorus-id", "name": "Chorus", "start": "9:1", "end": "17:1", "bars": 8],
+      ],
+    ]
+    let summary = ProducerPrivacy.makeSummary(project)
+    #expect(summary.value.jsonString.contains("Aux track 1") && !summary.value.jsonString.contains("Lead") && !summary.value.jsonString.contains("Delay"))
+    let response = summary.restore(("", [
+      ProducerCommand(name: "set_send", arguments: ["track": "Audio track 1", "aux": "Aux track 1"]),
+      ProducerCommand(name: "add_automation", arguments: ["track": "Audio track 1", "parameter": "send:Aux track 1"]),
+      ProducerCommand(name: "set_chords", arguments: ["section": "Section 2", "bars": ["C", "G"]]),
+      ProducerCommand(name: "add_session_player", arguments: ["track": "Audio track 1", "sections": ["Section 1", "Section 2"]]),
+      ProducerCommand(name: "create_track", arguments: ["name": "Audio track 1", "kind": "audio"]),
+      ProducerCommand(name: "set_arrangement", arguments: ["sections": [["name": "Section 1", "bars": 8]]]),
+    ]))
+
+    #expect(response.commands[0].arguments["track"] == "audio-id")
+    #expect(response.commands[0].arguments["aux"] == "aux-id")
+    #expect(response.commands[1].arguments["parameter"] == "send:aux-id")
+    #expect(response.commands[2].arguments["section"] == "chorus-id")
+    #expect(response.commands[3].arguments["track"] == "audio-id")
+    #expect(response.commands[3].arguments["sections"] == .array([.string("verse-id"), .string("chorus-id")]))
+    #expect(response.commands[4].arguments["name"] == "Audio track 1")
+    #expect(response.commands[5].arguments["sections"] == .array([.object(["name": .string("Section 1"), "bars": .int(8)])]))
+  }
 }
