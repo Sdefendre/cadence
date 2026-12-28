@@ -328,7 +328,7 @@ private struct ProviderOptions: View {
       if provider == .apple {
         Text(assistant.unavailableReason ?? "Apple Intelligence runs on this Mac. Studio commands also work offline.")
       } else if provider == .chatGPT {
-        Text("Sends your prompt and song details to Codex using your ChatGPT subscription. Plan limits apply. No API billing fallback.")
+        Text("Uses your ChatGPT subscription through Codex. Plan limits apply. No API billing fallback.")
         TextField("Model override, optional", text: $assistant.modelName)
         Button("Check ChatGPT connection", systemImage: "checkmark.icloud") { checkChatGPT() }
           .disabled(isChecking)
@@ -359,9 +359,9 @@ private struct ProviderOptions: View {
           Button("Refresh models", systemImage: "arrow.clockwise") { refreshModels() }
             .disabled(isChecking)
         }
-        if provider != .qwen {
-          Text("Shares your prompt and project metadata for reviewable edits. Audio stays on this Mac.")
-        }
+      }
+      if !provider.local {
+        Text("Sends your prompt as written. Project and recording names are hidden in the summary. Audio stays on this Mac.")
       }
       Divider()
       if assistant.selection == startup {
