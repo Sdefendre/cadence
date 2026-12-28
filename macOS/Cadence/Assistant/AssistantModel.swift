@@ -179,8 +179,9 @@ final class AssistantModel {
     isResponding = true
     actions = []
     calls = [:]
+    callAttempts = 0
     lastFailure = nil
-    draftFailures = [:]
+    draftFailures = DraftFailures()
     expected = Snapshot(window)
     task = Task { [weak self, weak window] in
       guard let self else { return }
@@ -360,11 +361,26 @@ final class AssistantModel {
 
   /// This request's tool calls, by name and arguments, with what they returned.
   @ObservationIgnored private var calls: [String: String] = [:]
+  @ObservationIgnored private var callAttempts = 0
   /// Why this request's last failed call failed.
   @ObservationIgnored private var lastFailure: String?
-  /// A corrected on-device call resolves its own error. A later unrelated call
-  /// cannot silently convert an incomplete batch into a success.
-  @ObservationIgnored private var draftFailures: [String: String] = [:]
+  /// Apple Intelligence can retry a transient failure once. The request has no
+  /// edit identifiers, so only the exact same command and arguments can recover
+  /// it. Editing another track with the same tool must not hide a failed edit.
+  struct DraftFailures {
+    private var failures: [String: String] = [:]
+    private var retried: Set<String> = []
+
+    var remaining: String? { failures.values.first }
+
+    mutating func failed(_ key: String, reason: String) { failures[key] = reason }
+    mutating func succeeded(_ key: String) { failures[key] = nil }
+
+    mutating func takeRetry(_ key: String) -> Bool {
+      failures[key] != nil && retried.insert(key).inserted
+    }
+  }
+  @ObservationIgnored private var draftFailures = DraftFailures()
 
   /// Runs one of the model's tool calls on the window, as an MCP agent's would run.
   private func call(_ name: String, arguments: [String: AgentValue], in window: ProjectWindowModel) async throws -> String {
@@ -373,21 +389,24 @@ final class AssistantModel {
       return "Let the person select a result in the sidebar to import it."
     }
     let key = name + AgentValue.object(arguments).jsonString
-    if calls[key] != nil, isRequiringTools { throw Finished() }
-    if let earlier = calls[key] { return "You already did that, and it returned: \(earlier) Now answer the person." }
-    guard calls.count < Self.maximumToolCalls else {
+    if let earlier = calls[key], !draftFailures.takeRetry(key) {
+      if isRequiringTools { throw Finished() }
+      return "That command already returned: \(earlier) Now answer the person."
+    }
+    guard callAttempts < Self.maximumToolCalls else {
       if isRequiringTools { throw Finished() }
       return "That's enough tool calls for one request. Answer the person now."
     }
+    callAttempts += 1
     let result: String
     do {
       result = Self.shortened(try await execute(ProducerCommand(name: name, arguments: arguments), in: window), to: 800)
-      draftFailures[name] = nil
-      lastFailure = draftFailures.values.first
+      draftFailures.succeeded(key)
+      lastFailure = draftFailures.remaining
     } catch is CancellationError {
       throw CancellationError()
     } catch {
-      if window.producerHost != nil { draftFailures[name] = error.localizedDescription }
+      if window.producerHost != nil { draftFailures.failed(key, reason: error.localizedDescription) }
       lastFailure = error.localizedDescription
       result = "That didn't work: \(error.localizedDescription)"
     }

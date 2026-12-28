@@ -122,6 +122,22 @@ struct ProducerPrivacyTests {
     #expect(commands[2].arguments["section"] == "Section 1")
   }
 
+  @Test func earlierEditsCanIntroduceRealNamesThatMatchPrivateAliases() {
+    let summary = ProducerPrivacy.makeSummary(song)
+    let edits = summary.restore(("", [
+      ProducerCommand(name: "create_track", arguments: ["kind": "audio", "name": "Audio track 1"]),
+      ProducerCommand(name: "update_track", arguments: ["track": "Audio track 1", "mute": true]),
+      ProducerCommand(name: "update_track", arguments: ["track": "Vocals stem", "name": "Instrument track 1"]),
+      ProducerCommand(name: "select_items", arguments: ["tracks": ["Instrument track 1", "Audio track 1"]]),
+      ProducerCommand(name: "set_arrangement", arguments: ["sections": [["name": "Section 1", "bars": 4]]]),
+      ProducerCommand(name: "set_chords", arguments: ["section": "Section 1"]),
+    ])).commands
+    #expect(edits[1].arguments["track"] == "Audio track 1")
+    #expect(edits[2].arguments["track"] == "ccccdddd")
+    #expect(edits[3].arguments["tracks"] == ["Instrument track 1", "Audio track 1"])
+    #expect(edits[5].arguments["section"] == "Section 1")
+  }
+
   @Test func restoresExistingTrackAndSectionReferencesWithoutChangingNewNames() {
     let project: AgentValue = [
       "name": "Demo",

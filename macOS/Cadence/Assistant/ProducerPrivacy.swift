@@ -20,21 +20,24 @@ enum ProducerPrivacy {
     fileprivate let aliasesToRegionReferences: [String: String]
 
     func restore(_ response: (reply: String, commands: [ProducerCommand])) -> (reply: String, commands: [ProducerCommand]) {
-      (response.reply, response.commands.map { command in
+      var tracks = aliasesToTrackReferences
+      var sections = aliasesToSectionReferences
+      var regions = aliasesToRegionReferences
+      return (response.reply, response.commands.map { command in
         var command = command
         for key in ["track", "tracks", "aux", "output"] {
           if let value = command.arguments[key] {
-            command.arguments[key] = restoreReferences(value, from: aliasesToTrackReferences)
+            command.arguments[key] = restoreReferences(value, from: tracks)
           }
         }
         for key in sectionReferenceKeys(for: command.name) {
           if let value = command.arguments[key] {
-            command.arguments[key] = restoreReferences(value, from: aliasesToSectionReferences)
+            command.arguments[key] = restoreReferences(value, from: sections)
           }
         }
         for key in ["region", "regions"] {
           if let value = command.arguments[key] {
-            command.arguments[key] = restoreReferences(value, from: aliasesToRegionReferences)
+            command.arguments[key] = restoreReferences(value, from: regions)
           }
         }
         if ["add_automation", "clear_automation"].contains(command.name),
@@ -42,11 +45,22 @@ enum ProducerPrivacy {
           let pieces = parameter.split(separator: ":", maxSplits: 1)
           if pieces.count == 2, pieces[0].trimmingCharacters(in: .whitespaces).lowercased() == "send" {
             let alias = String(pieces[1]).trimmingCharacters(in: .whitespaces)
-            if let reference = aliasesToTrackReferences[alias.lowercased()] {
+            if let reference = tracks[alias.lowercased()] {
               command.arguments["parameter"] = .string("send:\(reference)")
             }
           }
         }
+        // Resolve this command against the pre-edit names first. A name introduced
+        // here takes precedence over its former alias in every subsequent command.
+        if let name = command.arguments["name"]?.stringValue {
+          let key = ProducerPrivacy.normalized(name)
+          switch command.name {
+          case "create_track", "update_track": tracks[key] = nil
+          case "create_region", "edit_region": regions[key] = nil
+          default: break
+          }
+        }
+        if command.name == "set_arrangement" { sections.removeAll() }
         return command
       })
     }

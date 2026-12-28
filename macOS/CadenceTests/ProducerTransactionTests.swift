@@ -112,6 +112,22 @@ struct ProducerTransactionTests {
     #expect(!undo.canUndo)
   }
 
+  @Test func onlyAnExactRetryResolvesAnOnDeviceFailure() {
+    var ledger = AssistantModel.DraftFailures()
+    let first = "update_track" + AgentValue.object(["track": "One", "mute": true]).jsonString
+    let second = "update_track" + AgentValue.object(["track": "Two", "mute": true]).jsonString
+    let retry = "update_track" + AgentValue.object(["mute": true, "track": "One"]).jsonString
+    ledger.failed(first, reason: "Unresolved")
+    ledger.succeeded(second)
+    #expect(ledger.remaining == "Unresolved")
+    let different = ledger.takeRetry(second)
+    let allowed = ledger.takeRetry(retry)
+    let repeated = ledger.takeRetry(retry)
+    #expect(!different && allowed && !repeated)
+    ledger.succeeded(retry)
+    #expect(ledger.remaining == nil)
+  }
+
   @Test func cancelledProposalNeverCommits() async throws {
     let window = ProjectWindowModel(document: CadenceDocument(project: Project()))
     defer { window.engine.shutDown() }
