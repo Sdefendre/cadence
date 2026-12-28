@@ -323,6 +323,37 @@ struct DAWProjectTests {
     }
   }
 
+  /// A split clip's fades stay within its first and last regions, so the volume never jumps
+  /// where they meet; the import says when that shortens one. The clip plays 1.5 s, then 0.5 s.
+  @Test(arguments: [
+    // The clip's fades in seconds, then what each end keeps.
+    (0.1, 0.2, 0.1, 0.2), (0.1, 1.0, 0.1, 0.5), (1.8, 0.2, 1.5, 0.2),
+  ])
+  func splitClipsFadeWithoutJumps(fadeIn: Double, fadeOut: Double, keptIn: Double, keptOut: Double) throws {
+    let xml = """
+      <Project version="1.0">
+        <Transport><Tempo value="120" id="t"/></Transport>
+        <Structure><Track contentType="audio" id="a" name="Audio"/></Structure>
+        <Arrangement><Lanes timeUnit="beats"><Lanes track="a"><Clips>
+          <Clip time="4.0" duration="4.0" contentTimeUnit="beats" playStart="3.0" loopStart="2.0" loopEnd="6.0" \
+      fadeTimeUnit="seconds" fadeInTime="\(fadeIn)" fadeOutTime="\(fadeOut)">
+            <Audio sampleRate="48000" channels="1" duration="6.0"><File path="a.wav"/></Audio>
+          </Clip>
+        </Clips></Lanes></Lanes></Arrangement>
+      </Project>
+      """
+    let imported = try DAWProject.read([
+      ZipArchive.Entry(path: "project.xml", data: Data(xml.utf8)), ZipArchive.Entry(path: "a.wav", data: Data([1])),
+    ])
+    let contents = imported.project.tracks[0].regions.compactMap { region -> AudioRegionContent? in
+      if case .audio(let audio) = region.content { audio } else { nil }
+    }
+    try #require(contents.count == 2)
+    #expect(abs(contents[0].fadeIn - keptIn) < 0.001 && contents[0].fadeOut == 0)
+    #expect(contents[1].fadeIn == 0 && abs(contents[1].fadeOut - keptOut) < 0.001)
+    #expect(imported.warnings.contains { $0.contains("shortened") } == (fadeIn != keptIn || fadeOut != keptOut))
+  }
+
   /// Numbers no song has are skipped, not turned into positions (which would crash).
   @Test(arguments: ["nan", "inf", "-inf", "1e300"])
   func impossibleNumbersAreSkipped(number: String) throws {

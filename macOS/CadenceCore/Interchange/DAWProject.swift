@@ -730,16 +730,23 @@ extension DAWProject {
           let offsetSeconds = contentUnit == "seconds" ? piece.contentStart : tempoMap.seconds(at: DAWProject.tick(beats: piece.contentStart))
           var content = AudioRegionContent(fileID: reference.id, fileStartFrame: Int64(max(0, offsetSeconds) * reference.sampleRate))
           // The clip's fades belong to its ends, not to the join between its pieces.
-          if number == 0 { content.fadeIn = fadeIn }
+          // A fade longer than its piece is shortened, so the volume doesn't jump at the join.
+          let pieceStart = start + piece.offset
+          let longestFade = pieces.count > 1 ? tempoMap.seconds(at: pieceStart + piece.length) - tempoMap.seconds(at: pieceStart) : .infinity
+          if number == 0 {
+            content.fadeIn = min(fadeIn, longestFade)
+            if fadeIn > longestFade { warnings.append("“\(name)” loops after its start, so its fade in was shortened.") }
+          }
           if number == pieces.count - 1 {
             if number > 0, piece.loopedLength != nil, fadeOut > 0 {
               // On a looped region it would fade every repeat.
               warnings.append("“\(name)” loops after its start, so its fade out was left out.")
             } else {
-              content.fadeOut = fadeOut
+              content.fadeOut = min(fadeOut, longestFade)
+              if fadeOut > longestFade { warnings.append("“\(name)” loops after its start, so its fade out was shortened.") }
             }
           }
-          var region = Region(name: name, start: start + piece.offset, length: piece.length, content: .audio(content))
+          var region = Region(name: name, start: pieceStart, length: piece.length, content: .audio(content))
           region.isLooped = piece.loopedLength != nil
           region.loopedLength = piece.loopedLength
           region.isMuted = isMuted
