@@ -153,8 +153,9 @@ extension ProjectWindowModel: StudioSession {
     if let errorMessage { throw AgentError.notPossible(errorMessage) }
   }
 
-  func splitRecording(_ regionID: Region.ID?, muteVocals: Bool) async throws -> [Track] {
-    guard stemSplit == nil else { throw AgentError.notPossible("A stem split is already in progress.") }
+  func splitRecording(_ regionID: Region.ID?, muteVocals: Bool, sixStems: Bool = false) async throws -> [Track] {
+    let host = producerHost ?? self
+    guard stemSplit == nil, host.stemSplit == nil else { throw AgentError.notPossible("A stem split is already in progress.") }
     let target: Region?
     if let regionID {
       target = project.region(withID: regionID)
@@ -165,19 +166,24 @@ extension ProjectWindowModel: StudioSession {
       target = stemSplitTarget
     }
     guard let target, case .audio = target.content else { throw AgentError.notPossible("Select one audio region to split.") }
-    engine.stop()
+    if producerHost == nil { engine.stop() }
     let dialog = StemSplitModel(regionID: target.id)
     dialog.muteVocals = muteVocals
+    dialog.sixStems = sixStems
     stemSplit = dialog
-    defer { if stemSplit === dialog { stemSplit = nil } }
+    host.stemSplit = dialog
+    defer {
+      if stemSplit === dialog { stemSplit = nil }
+      if host.stemSplit === dialog { host.stemSplit = nil }
+    }
     guard let task = startStemSplit() else { throw AgentError.notPossible("The source recording is unavailable.") }
     await withTaskCancellationHandler {
       await task.value
     } onCancel: {
       task.cancel()
     }
+    if task.isCancelled { throw CancellationError() }
     if dialog.createdTracks.isEmpty {
-      if task.isCancelled { throw CancellationError() }
       throw AgentError.notPossible(errorMessage ?? "The stem split was interrupted.")
     }
     return dialog.createdTracks

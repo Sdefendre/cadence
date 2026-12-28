@@ -313,12 +313,24 @@ final class ProjectWindowModel {
   /// The Plug-in Manager's revision the cached lists were made for.
   @ObservationIgnored private var cachedAudioUnitListsRevision = 0
 
-  init(document: CadenceDocument) {
+  /// A private edit draft shares only the progress dialog with its live window.
+  @ObservationIgnored weak var producerHost: ProjectWindowModel?
+
+  init(document: CadenceDocument, producerHost: ProjectWindowModel? = nil) {
+    self.producerHost = producerHost
     self.document = document
     engine = PlaybackEngine(project: document.editor.project) { [weak document] file in
       document?.url(for: file)
     }
     selectedTrackID = document.editor.project.tracks.first?.id
+    if let producerHost {
+      selectedTrackID = producerHost.selectedTrackID
+      selectedTrackIDs = producerHost.selectedTrackIDs
+      selectedRegionIDs = producerHost.selectedRegionIDs
+      soundLibraryStore = producerHost.soundLibraryStore
+      engine.locate(to: producerHost.playheadPosition)
+      return
+    }
     loadWaveforms()
     configureRecording()
     applySettings()
@@ -424,7 +436,7 @@ final class ProjectWindowModel {
 
   /// Call after every project change, including undo and redo.
   func projectDidChange() {
-    refreshFlexRenders()
+    if producerHost == nil { refreshFlexRenders() }
     engine.update(project: playedProject)
     if let connected = connectedControllerAssignments, connected != project.controllerAssignments {
       connectControllers()
@@ -443,6 +455,7 @@ final class ProjectWindowModel {
     for pluginID in pluginWindows.keys where !pluginIDs.contains(pluginID) {
       pluginWindows[pluginID]?.close()
     }
+    guard producerHost == nil else { return }
     pianoRoll.projectDidChange()
     loadWaveforms()
     automatedControlValues = automatedControlValues.filter { id, _ in project.track(withID: id) != nil }

@@ -48,6 +48,20 @@ final class CadenceDocument: Document {
     self.configuration = configuration
   }
 
+  /// A proposal may read existing assets, but all new renders go into its own folder.
+  func makeProducerDraft() -> CadenceDocument {
+    let draft = CadenceDocument(project: editor.project, configuration: configuration)
+    draft.stagedAudio = stagedAudio
+    draft.stagingDirectory = stagingDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    return draft
+  }
+
+  func adoptAudio(from draft: CadenceDocument) {
+    for file in draft.editor.project.audioFiles where stagedAudio[file.id] == nil {
+      stagedAudio[file.id] = draft.stagedAudio[file.id]
+    }
+  }
+
   /// The file name without its extension, once the document has been saved.
   var displayName: String? {
     configuration?.fileURL?.deletingPathExtension().lastPathComponent

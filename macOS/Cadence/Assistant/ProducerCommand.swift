@@ -74,6 +74,18 @@ struct ProducerCommand: Equatable {
     case "split into stems and mute vocals", "split the track and mute vocals", "split the track and mute the vocals", "split and mute vocals", "split into stems and mute the vocals":
       return ProducerCommand(name: "split_stems", arguments: ["muteVocals": true],
                              reply: "Separated four stems and muted the vocals and original clip.")
+    case "split into six stems", "split into 6 stems":
+      return ProducerCommand(name: "split_stems", arguments: ["sixStems": true],
+                             reply: "Separated six stems including guitar and piano. The original clip is muted.")
+    case "split into six stems and mute vocals", "split into 6 stems and mute vocals":
+      return ProducerCommand(name: "split_stems", arguments: ["sixStems": true, "muteVocals": true],
+                             reply: "Separated six stems and muted the vocals and original clip.")
+    case "original mix", "switch to original mix":
+      return ProducerCommand(name: "compare_stem_mix", arguments: ["mode": "original"], reply: "Switched to the original mix.")
+    case "instrumental", "switch to instrumental":
+      return ProducerCommand(name: "compare_stem_mix", arguments: ["mode": "instrumental"], reply: "Switched to the instrumental.")
+    case "all stems", "switch to all stems":
+      return ProducerCommand(name: "compare_stem_mix", arguments: ["mode": "allStems"], reply: "Switched to all stems.")
     case "split at playhead", "cut at playhead": return studio(.splitAtPlayhead, "Split at the playhead.")
     case "zoom in": return studio(.zoomIn, "Zoomed in.")
     case "zoom out": return studio(.zoomOut, "Zoomed out.")
@@ -100,7 +112,7 @@ struct ProducerCommand: Equatable {
       guard !label.isEmpty else { return nil }
       let exact = window.project.tracks.filter { $0.name.lowercased() == label }
       var matches = exact
-      if matches.isEmpty, ["vocals", "drums", "other", "bass"].contains(label) {
+      if matches.isEmpty, ["vocals", "drums", "other", "bass", "guitar", "piano"].contains(label) {
         matches = window.project.tracks.filter { $0.kind == .audio && $0.name.lowercased().hasSuffix(" " + label) }
       }
       if label == "selected track" { matches = window.selectedTrack.map { [$0] } ?? [] }

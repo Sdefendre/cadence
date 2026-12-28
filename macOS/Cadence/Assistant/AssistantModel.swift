@@ -82,7 +82,11 @@ final class AssistantModel {
   struct Snapshot: Equatable {
     let project: Project
     let workspace: AgentValue
+    let selectedTracks: Set<Track.ID>
+    let primaryTrack: Track.ID?
     init(_ window: ProjectWindowModel) {
+      selectedTracks = window.selectedTrackIDs
+      primaryTrack = window.selectedTrackID
       project = window.project
       workspace = window.workspaceState
     }
@@ -134,15 +138,41 @@ final class AssistantModel {
     pending = nil
     run(in: window) { producer, window in
       guard proposal.snapshot == Snapshot(window) else { throw Self.stale }
-      var replies: [String] = []
-      for command in proposal.commands {
-        replies.append(try await producer.execute(command, in: window))
+      if proposal.commands.count == 1, let command = proposal.commands.first {
+        return try await producer.execute(command, in: window)
       }
-      return replies.joined(separator: "\n")
+      if let external = proposal.commands.first(where: { ProducerTransaction.standalone.contains($0.name) }) {
+        throw AgentError.notPossible("Request “\(external.title)” separately from other edits. No changes were made.")
+      }
+      return try await producer.withDraft(in: window) { transaction in
+        var replies: [String] = []
+        for command in proposal.commands {
+          try transaction.checkCurrent()
+          replies.append(try await producer.execute(command, in: transaction.draft))
+        }
+        return replies.joined(separator: "\n")
+      }
     }
   }
 
-  private static let stale = AgentError.notPossible("The project or selection changed. Ask again to use the current version.")
+  private func withDraft(in window: ProjectWindowModel,
+                         work: (ProducerTransaction) async throws -> String) async throws -> String {
+    guard expected == Snapshot(window) else { throw Self.stale }
+    let transaction = try ProducerTransaction(window)
+    defer { transaction.close() }
+    expected = Snapshot(transaction.draft)
+    do {
+      let reply = try await work(transaction)
+      if let lastFailure { throw AgentError.notPossible(lastFailure) }
+      try transaction.commit()
+      return reply
+    } catch {
+      actions = []
+      throw error
+    }
+  }
+
+  static let stale = AgentError.notPossible("The project or selection changed. Ask again to use the current version.")
 
   private func run(in window: ProjectWindowModel,
                    work: @escaping @MainActor (AssistantModel, ProjectWindowModel) async throws -> String) {
@@ -228,6 +258,19 @@ final class AssistantModel {
   private func respond(to request: String, earlier: String?, in window: ProjectWindowModel) async throws -> String {
     let names = try await Self.toolNames(for: request, earlier: earlier)
     try Task.checkCancellation()
+    let editing = names.contains { AgentToolbox.tool(named: $0)?.isReadOnly == false && !ProducerTransaction.standalone.contains($0) }
+    if editing {
+      guard ProducerTransaction.standalone.isDisjoint(with: names) else {
+        throw AgentError.notPossible("Request studio controls separately from project edits.")
+      }
+      return try await withDraft(in: window) { transaction in
+        try await respond(to: request, earlier: earlier, in: transaction.draft, names: names)
+      }
+    }
+    return try await respond(to: request, earlier: earlier, in: window, names: names)
+  }
+
+  private func respond(to request: String, earlier: String?, in window: ProjectWindowModel, names: [String]) async throws -> String {
     let tools: [any Tool] = try names.compactMap(AgentToolbox.tool(named:)).map { tool in
       try AgentToolAdapter(tool) { [weak self, weak window] name, arguments in
         guard let self, let window else { return "The song's window has closed." }
@@ -335,7 +378,7 @@ final class AssistantModel {
     let result: String
     do {
       result = Self.shortened(try await execute(ProducerCommand(name: name, arguments: arguments), in: window), to: 800)
-      lastFailure = nil
+      if window.producerHost == nil { lastFailure = nil }
     } catch is CancellationError {
       throw CancellationError()
     } catch {
