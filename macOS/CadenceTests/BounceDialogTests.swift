@@ -38,7 +38,7 @@ struct BounceDialogTests {
   @Test func bouncingRendersAFileAndDiscardingRemovesIt() async throws {
     let window = makeWindow()
     defer { window.engine.shutDown() }
-    window.showBounce()
+    window.showBounce(defaults: nil)
     let bounce = try #require(window.bounce)
     #expect(bounce.range == .zero..<Tick.quarterNotes(4))
     #expect(window.describeBounceRange(bounce.range) == "bar 1 to bar 2")
@@ -59,11 +59,10 @@ struct BounceDialogTests {
   @Test func savingAMixKeepsTheRenderUntilTheDriveFinishes() async throws {
     let window = makeWindow()
     defer { window.engine.shutDown() }
-    window.showBounce()
+    window.showBounce(defaults: nil)
     let bounce = try #require(window.bounce)
-    let oldSettings = bounce.settings
-    defer { bounce.settings = oldSettings }
-    bounce.settings = BounceSettings(format: .wav, includeTail: false)
+    #expect(bounce.settings.effectiveBitDepth == .thirtyTwoFloat)
+    bounce.settings.includeTail = false
     window.startBounce()
     let result = try await waitUntilFinished(bounce)
     let destination = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).wav")
@@ -91,7 +90,7 @@ struct BounceDialogTests {
   @Test func agentReportsBusyInsteadOfReplacingAnActiveSave() async throws {
     let window = makeWindow()
     defer { window.engine.shutDown() }
-    window.showBounce()
+    window.showBounce(defaults: nil)
     let bounce = try #require(window.bounce)
     bounce.isSaving = true
     await #expect(throws: AgentError.notPossible("Finish or close the current audio export first.")) {
@@ -109,21 +108,29 @@ struct BounceDialogTests {
   @Test func settingsAreRememberedForTheNextBounce() throws {
     let window = makeWindow()
     defer { window.engine.shutDown() }
-    window.showBounce()
+    let suite = "BounceDialogTests-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    window.showBounce(defaults: defaults)
+    #expect(window.bounce?.settings.effectiveBitDepth == .thirtyTwoFloat)
+    try #require(window.bounce).settings.bitDepth = .sixteen
+    window.closeBounce()
+
+    window.showExportAllTracks(defaults: defaults)
+    #expect(window.bounce?.settings.effectiveBitDepth == .sixteen)
     try #require(window.bounce).settings = BounceSettings(format: .m4a, normalize: true)
     window.closeBounce()
 
-    window.showBounce()
+    window.showBounce(defaults: defaults)
     #expect(window.bounce?.settings.format == .m4a)
     #expect(window.bounce?.settings.normalize == true)
-    window.bounce?.settings = BounceSettings()
     window.closeBounce()
   }
 
   @Test func emptyProjectsExplainWhyTheresNothingToBounce() {
     let window = makeWindow(regions: false)
     defer { window.engine.shutDown() }
-    window.showBounce()
+    window.showBounce(defaults: nil)
     #expect(window.bounce == nil)
     #expect(window.errorMessage?.contains("nothing to bounce") == true)
   }
@@ -132,7 +139,7 @@ struct BounceDialogTests {
     let window = makeWindow()
     defer { window.engine.shutDown() }
     window.engine.play()
-    window.showBounce()
+    window.showBounce(defaults: nil)
     #expect(!window.engine.isPlaying)
     window.closeBounce()
   }
@@ -249,10 +256,11 @@ struct TrackBounceTests {
   @Test func exportAllTracksMakesAFileForEachTrack() async throws {
     let window = makeWindow()
     defer { window.engine.shutDown() }
-    window.showExportAllTracks()
+    window.showExportAllTracks(defaults: nil)
     let bounce = try #require(window.bounce)
     #expect(bounce.target == .allTracks)
-    bounce.settings = BounceSettings(format: .wav, bitDepth: .sixteen, includeTail: false)
+    #expect(bounce.settings.effectiveBitDepth == .thirtyTwoFloat)
+    bounce.settings.includeTail = false
     window.startBounce()
     var files: [URL] = []
     for _ in 0..<400 {
@@ -261,7 +269,9 @@ struct TrackBounceTests {
     }
     #expect(files.map(\.lastPathComponent) == ["01 Keys.wav", "02 Bass-Low.wav"], "Aux tracks have nothing of their own to export")
     for file in files {
-      let length = try AVAudioFile(forReading: file).length
+      let audio = try AVAudioFile(forReading: file)
+      #expect(audio.fileFormat.commonFormat == .pcmFormatFloat32)
+      let length = audio.length
       #expect(abs(Double(length) / 48_000 - 4) < 0.05 || abs(Double(length) / 44_100 - 4) < 0.05, "Every file runs the whole song, so they line up")
     }
     window.closeBounce()
@@ -277,7 +287,7 @@ struct TrackBounceTests {
     defer { try? FileManager.default.removeItem(at: dir) }
     let files = ["01 Keys.wav", "02 Bass.wav"].map { staged.appending(path: $0) }
     for file in files { try Data(file.lastPathComponent.utf8).write(to: file) }
-    window.showExportAllTracks()
+    window.showExportAllTracks(defaults: nil)
     let bounce = try #require(window.bounce)
     bounce.phase = .finishedTracks(folder: staged, files: files)
     window.audioExportWriter = AudioExportWriter { input, staging in

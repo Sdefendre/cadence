@@ -586,10 +586,26 @@ struct BounceRenderTests {
     #expect(abs(result.peakDecibels - 20 * log10(0.5)) < 0.1)
   }
 
-  @Test func overloadedMixesReportClipping() async throws {
+  @Test func defaultWAVPreservesSamplesAboveFullScale() async throws {
     let (project, url) = try toneProject { $0.volume = 12 }
-    let (result, _) = try await bounce(project, locate: url, settings: BounceSettings(includeTail: false))
+    let (result, output) = try await bounce(project, locate: url, settings: BounceSettings(includeTail: false))
+    let (samples, _, format) = try samples(of: output)
+    #expect(format.commonFormat == .pcmFormatFloat32)
+    let peak = try #require(samples.map(abs).max())
+    #expect(peak > 1)
+    #expect(abs(20 * log10(Double(peak)) - result.peakDecibels) < 0.01)
+    #expect(!result.isClipped)
+  }
+
+  @Test(arguments: [
+    BounceSettings(bitDepth: .sixteen), BounceSettings(bitDepth: .twentyFour), BounceSettings(format: .aiff),
+  ])
+  func integerExportsStillReportClipping(settings: BounceSettings) async throws {
+    let (project, url) = try toneProject { $0.volume = 12 }
+    let (result, output) = try await bounce(project, locate: url, settings: settings)
+    let (samples, _, _) = try samples(of: output)
     #expect(result.isClipped)
+    #expect(samples.allSatisfy { abs($0) <= 1 })
   }
 
   @Test func normalizingSetsThePeak() async throws {

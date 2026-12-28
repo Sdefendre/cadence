@@ -115,7 +115,7 @@ If you'd rather change something first, click **Bounce Again** to return to the 
 | Option | Choices | What it does |
 | --- | --- | --- |
 | **File Format** | **WAVE**, **AIFF**, **AAC (M4A)** | WAVE and AIFF are full-quality, uncompressed files that every music app reads. AAC (M4A) is a much smaller compressed file, good for phones, email and sharing. |
-| **Bit Depth** | **16-bit**, **24-bit**, **32-bit Float** (WAVE); **16-bit**, **24-bit** (AIFF) | How much detail each sample keeps. 24-bit is a safe choice. Use 16-bit for CDs. 32-bit Float is for sending to another studio app for further mixing or mastering. |
+| **Bit Depth** | **16-bit**, **24-bit**, **32-bit Float** (WAVE); **16-bit**, **24-bit** (AIFF) | **32-bit Float** is the WAVE default for Bounce and Export All Tracks. It preserves peaks above 0 dBFS, giving you room to lower loud tracks later. Use 16-bit for CDs. |
 | **Quality** | Shown for AAC only: **256 kbit/s** | AAC files are always encoded at 256 kbit/s, which is high quality for a compressed file. There's nothing to choose. |
 | **Sample Rate** | **44.1 kHz**, **48 kHz**, **88.2 kHz**, **96 kHz** (AAC: 44.1 or 48 kHz only) | Samples per second. 44.1 kHz is CD and most streaming. 48 kHz is video. Higher rates make bigger files. |
 | **Normalize** | On or off | Raises or lowers the whole bounce so its loudest moment sits just below full scale (−0.1 dBFS, or −1 dBFS for AAC, which needs a little more room). It's an easy way to get a good level, and it stops clipping. It doesn't change the balance or squash the dynamics: the whole file goes up or down by the same amount. |
@@ -123,7 +123,7 @@ If you'd rather change something first, click **Bounce Again** to return to the 
 
 Some notes on these:
 
-- Cadence remembers your last choices for the next bounce, even after you quit.
+- Bounce and Export All Tracks share your last choices, even after you quit. If you previously selected 16-bit or 24-bit, choose **WAVE** and **32-bit Float** once to update your saved preference.
 - If you switch to a format that can't store the bit depth or sample rate you'd picked, the dialog shows the nearest one it can store, and that's what gets written. For example, 32-bit Float becomes 24-bit for AIFF.
 - 16-bit bounces automatically get *dither*: a tiny amount of noise that keeps quiet fades smooth instead of grainy. You don't need to do anything.
 
@@ -131,7 +131,7 @@ Some notes on these:
 
 After rendering, the dialog may warn you:
 
-- **"The mix goes over 0 dBFS and will clip."** Part of the mix is louder than a digital file can hold, which sounds like harsh crackling. Lower your faders, or turn on **Normalize**, then click **Bounce Again**.
+- **"The mix goes over 0 dBFS and will clip."** The selected format can clip peaks above full scale. For a 16-bit or 24-bit file, lower the faders or turn on **Normalize**, then click **Bounce Again**. A 32-bit float WAV can store those peaks. Lower the level before playback or conversion to an integer format.
 - **"The bounce is silent."** Nothing was heard. Check that your tracks aren't muted, or that a solo isn't silencing everything.
 
 ### Where the file goes
