@@ -215,6 +215,8 @@ Use it to remix a song, practise along with one part removed, sample a drum brea
 3. Choose **4 stems** or **6 stems**. Leave **Mute the original region** on (so the stems play instead), or turn it off. Turn on **Mute the vocal track** when you want an instrumental starting point. Then click **Split**.
 4. Click **Play Original** before or during separation to preview the source region. It plays the selected part of the original file, bypassing the mixer. **Stop Original** stops the preview and leaves separation running. **Cancel** stops both. The preview also stops when separation finishes.
 
+<img src="../../../media/cadence-source-preview.png" width="420" alt="Six-stem separation with Play Original, Cancel and Split controls">
+
 When it's done, a folder stack named after the region appears below its track. It holds four or six new audio tracks, one per stem, each with a region where the original was. Undo removes them all in one step. Each stem is a full-quality audio file in the song, so you can edit, mix, process and bounce it like any recording.
 
 ### Comparing a split
