@@ -151,6 +151,8 @@ For the original WAV from a single separated stem, right-click its track header 
 
 Every track with regions gets a file, numbered in track order ("01 Drums.wav", "02 Bass.wav"). They all run the whole bounce range, so dropped into another app at the same start they line up. Sends, Stereo Out's plug-ins and its fader are left out, and Normalize isn't offered: it would change the balance between the files. Click **Save…** and choose a folder; files already there with the same names are replaced.
 
+<img src="../../../media/cadence-saving-audio.png" width="420" alt="Export All Tracks showing six WAV files and the Saving audio indicator">
+
 ### Limitations
 
 - You can't type a custom start and end. Use the cycle range to choose a section.
