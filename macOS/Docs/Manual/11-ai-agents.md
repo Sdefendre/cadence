@@ -26,6 +26,8 @@ Apple Intelligence keeps the most recent exchange for a follow-up such as "make 
 
 **Choose a model:** use the provider button beside the chat field. Apple Intelligence needs to be enabled in **System Settings › Apple Intelligence & Siri**. Qwen connects only to the local server at `127.0.0.1:8080`. ChatGPT uses the Codex CLI signed in with your ChatGPT subscription. OpenRouter defaults to `deepseek/deepseek-v4.1-flash-1214`. OpenAI and Grok use their respective API keys.
 
+**Set a default on this Mac.** Select a provider and model, then click **Make Default**. New and reopened projects start with that selection. You can try other models in the current window without changing your default. To switch back to local processing, choose Apple Intelligence and click **Make Default** again.
+
 **Privacy:** Apple Intelligence and Qwen stay local. For ChatGPT and API providers, Cadence sends only your instruction and compact project metadata needed for the request. It does not send audio files, stems, local source paths, or your private API key file.
 
 **Good to know:**

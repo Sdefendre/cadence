@@ -10,7 +10,11 @@ AI Producer's Tool menu is also a visible list of the tools it can call. Some ac
 
 ## Models in the AI Producer
 
-Choose the provider button in the chat composer. Selecting a provider sends nothing. A model refresh requests a catalog. Online recording searches send the query to Internet Archive. Sending an instruction shares the instruction and compact project metadata, such as track names, selection, tempo, and arrangement. It does not upload audio files, stems, source paths, or the private key file.
+Choose the provider button in the chat composer. Click **Make Default** to remember the provider and model for new windows and future launches on this Mac. Other selections affect only the current window. A fresh installation starts with Apple Intelligence.
+
+<img src="../media/cadence-producer-default.png" alt="AI Producer model settings with the Make Default button" width="347">
+
+Selecting a provider sends nothing. A model refresh requests a catalog. Online recording searches send the query to Internet Archive. Sending an instruction shares the instruction and compact project metadata, such as track names, selection, tempo, and arrangement. It does not upload audio files, stems, source paths, or the private key file.
 
 | Provider | Connection |
 | --- | --- |

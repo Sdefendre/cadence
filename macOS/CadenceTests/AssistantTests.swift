@@ -90,6 +90,7 @@ struct AssistantTests {
 
     let window = ProjectWindowModel(document: CadenceDocument(project: Project()))
     let assistant = window.assistant
+    assistant.provider = .apple
     assistant.draft = "Set the tempo to 100 BPM"
     assistant.send(in: window)
     while assistant.isResponding { try await Task.sleep(for: .milliseconds(100)) }
