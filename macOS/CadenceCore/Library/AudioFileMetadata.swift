@@ -117,6 +117,7 @@ extension AudioFileMetadata {
   /// Tag chunks larger than this aren't loops' tags; they're skipped.
   static let maximumTagChunk = 256 * 1024
   static let maximumMIDIChunk = 8 * 1024 * 1024
+  static let plausibleSampleRates = 1.0...100_000_000
 
   /// Reads a CAF, AIFF or WAV file's metadata, then fills in what its name says. Other
   /// formats (MP3, AAC, FLAC) get what the name says only.
@@ -129,12 +130,16 @@ extension AudioFileMetadata {
   public static func read(_ source: some MetadataByteSource, includingMIDI: Bool = false) throws -> AudioFileMetadata {
     let header = try source.bytes(at: 0, count: 12)
     guard header.count >= 12 else { throw ReadError.unrecognized }
+    var metadata: AudioFileMetadata
     switch (tag(header, 0), tag(header, 8)) {
-    case ("caff", _): return try readCAF(source, includingMIDI: includingMIDI)
-    case ("FORM", "AIFF"), ("FORM", "AIFC"): return try readAIFF(source)
-    case ("RIFF", "WAVE"): return try readWAV(source)
+    case ("caff", _): metadata = try readCAF(source, includingMIDI: includingMIDI)
+    case ("FORM", "AIFF"), ("FORM", "AIFC"): metadata = try readAIFF(source)
+    case ("RIFF", "WAVE"): metadata = try readWAV(source)
     default: throw ReadError.unrecognized
     }
+    // A damaged header can state any number, including NaN: no length or tempo follows from it.
+    if let rate = metadata.sampleRate, !plausibleSampleRates.contains(rate) { metadata.sampleRate = nil }
+    return metadata
   }
 
   // MARK: - CAF
@@ -146,7 +151,7 @@ extension AudioFileMetadata {
     var validFrames: Int64?
     var dataBytes: Int64?
     var offset: UInt64 = 8
-    while offset + 12 <= source.byteCount {
+    chunks: while offset + 12 <= source.byteCount {
       let chunkHeader = try source.bytes(at: offset, count: 12)
       guard chunkHeader.count == 12 else { break }
       let type = tag(chunkHeader, 0)
@@ -166,8 +171,8 @@ extension AudioFileMetadata {
         if body.count == 16 { validFrames = Int64(bitPattern: bigEndian(body, 8, 8)) }
       case "data":
         // The first four bytes are an edit count.
-        dataBytes = size - 4
-      case "info" where size <= maximumTagChunk:
+        dataBytes = max(0, size - 4)
+      case "info" where size >= 4 && size <= maximumTagChunk:
         let pairs = stringPairs(try source.bytes(at: bodyStart + 4, count: Int(size) - 4))
         metadata.apply(appleLoopTags: pairs, overwrite: false)
       case "uuid" where size >= 20 && size <= maximumTagChunk:
@@ -183,13 +188,15 @@ extension AudioFileMetadata {
       default:
         break
       }
-      guard declared >= 0 else { break }
+      // Nothing follows a chunk that runs to, or claims to run past, the end of the file.
+      guard declared >= 0, UInt64(size) <= source.byteCount - bodyStart else { break chunks }
       offset = bodyStart + UInt64(size)
     }
     if let validFrames, validFrames > 0 {
       metadata.frameCount = validFrames
     } else if let dataBytes, bytesPerPacket > 0, framesPerPacket > 0 {
-      metadata.frameCount = dataBytes / Int64(bytesPerPacket) * Int64(framesPerPacket)
+      let (frames, overflow) = (dataBytes / Int64(bytesPerPacket)).multipliedReportingOverflow(by: Int64(framesPerPacket))
+      if !overflow { metadata.frameCount = max(0, frames) }
     }
     return metadata
   }

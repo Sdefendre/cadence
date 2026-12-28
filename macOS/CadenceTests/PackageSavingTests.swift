@@ -3,6 +3,7 @@
 //  CadenceTests
 //
 
+import AVFAudio
 import Foundation
 import CadenceCore
 @testable import Cadence
@@ -54,6 +55,67 @@ struct PackageSavingTests {
       from: ProjectSnapshot(project: project, stagedAudio: [:], savedPackageURL: packageURL), previous: incomplete)
     try third.write(to: packageURL, options: .atomic, originalContentsURL: nil)
     #expect(audioNames(in: packageURL) == ["Bounce.caf"])
+  }
+
+  /// Silence `frames` long: files of the same name are told apart by their length.
+  private func audioFile(_ name: String, in subfolder: String, frames: Int) throws -> URL {
+    let directory = folder.appending(path: subfolder)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let url = directory.appending(path: name)
+    let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)))
+    buffer.frameLength = buffer.frameCapacity
+    let file = try AVAudioFile(forWriting: url, settings: format.settings)
+    try file.write(from: buffer)
+    file.close()
+    return url
+  }
+
+  /// Deleted audio stays in the package for undo. A different file with the same name must
+  /// be saved beside it: a save doesn't replace files, so sharing the name would bring the
+  /// deleted audio back when the song is reopened.
+  @Test func newAudioNeverTakesTheNameOfDeletedAudio() async throws {
+    let packageURL = folder.appending(path: "Song.cadencestudio")
+    let old = AudioFileReference(fileName: "Vocal.caf", sampleRate: 48_000, channelCount: 1, frameCount: 100)
+    let first = try ProjectPackage.makePackage(
+      from: ProjectSnapshot(
+        project: Project(tracks: [], audioFiles: [old]), stagedAudio: ["Vocal.caf": try audioFile("Vocal.caf", in: "old", frames: 100)]),
+      previous: nil)
+    try first.write(to: packageURL, options: .atomic, originalContentsURL: nil)
+
+    // The song reopened with that audio deleted, then another "Vocal.caf" imported and recorded.
+    let document = CadenceDocument(project: Project(tracks: [], audioFiles: []), savedAt: packageURL)
+    let imported = try await document.stageAudio(from: try audioFile("Vocal.caf", in: "new", frames: 200))
+    let take = try audioFile("Take.caf", in: "takes", frames: 300)
+    let recorded = try document.adoptRecordedAudio(
+      at: take, sampleRate: 48_000, channelCount: 1, frameCount: 300, preferredName: "Vocal")
+    #expect(imported.fileName == "Vocal 2.caf")
+    #expect(recorded.fileName == "Vocal 3.caf")
+
+    document.editor.load(Project(tracks: [], audioFiles: [imported, recorded]))
+    let second = try ProjectPackage.makePackage(from: try await document.snapshot(contentType: .cadenceProject), previous: nil)
+    try second.write(to: packageURL, options: .atomic, originalContentsURL: nil)
+    for (file, frames) in [(old, 100), (imported, 200), (recorded, 300)] {
+      let saved = packageURL.appending(path: ProjectArchive.audioFilesDirectoryName).appending(path: file.fileName)
+      #expect(try AVAudioFile(forReading: saved).length == Int64(frames), "\(file.fileName)")
+    }
+  }
+
+  /// The same before the song is ever saved: undoing an import and importing another file of
+  /// that name keeps both, so redo still finds the first.
+  @Test func stagedAudioIsNeverReplaced() async throws {
+    let document = CadenceDocument(project: Project(tracks: [], audioFiles: []))
+    let first = try await document.stageAudio(from: try audioFile("Loop.caf", in: "a", frames: 100))
+    let second = try await document.stageAudio(from: try audioFile("Loop.caf", in: "b", frames: 200))
+    #expect(first.fileName != second.fileName)
+    #expect(try AVAudioFile(forReading: #require(document.url(for: first))).length == 100)
+
+    // Two at once choose different names too.
+    let sources = [try audioFile("Hit.caf", in: "c", frames: 10), try audioFile("Hit.caf", in: "d", frames: 20)]
+    async let third = document.stageAudio(from: sources[0])
+    async let fourth = document.stageAudio(from: sources[1])
+    let both = try await [third, fourth]
+    #expect(Set(both.map(\.fileName)).count == 2)
   }
 
   @Test(arguments: [false, true])

@@ -34,8 +34,13 @@ final class CadenceDocument: Document {
   let editor: ProjectEditor
   /// Where the document lives on disk; `fileURL` is `nil` until the first save.
   @ObservationIgnored private let configuration: URLDocumentConfiguration?
+  /// A saved package to use where there's no document system to give one (tests).
+  @ObservationIgnored private let standInPackageURL: URL?
   /// Imported audio waiting to be written into the package, by audio file identifier.
   @ObservationIgnored private var stagedAudio: [AudioFileReference.ID: URL] = [:]
+  /// Names of files still being copied into the staging folder, so imports running at the
+  /// same time don't choose the same one.
+  @ObservationIgnored private var fileNamesBeingStaged: Set<String> = []
   /// The current settings of plug-ins whose windows are open (set by the window). They only
   /// reach the project when a window closes, so a save takes them from here too.
   @ObservationIgnored var openPluginStates: (@MainActor () -> [SetPluginState])?
@@ -43,14 +48,18 @@ final class CadenceDocument: Document {
     .appending(path: "Cadence Imports", directoryHint: .isDirectory)
     .appending(path: UUID().uuidString, directoryHint: .isDirectory)
 
-  init(project: Project = .newDefault(), configuration: URLDocumentConfiguration? = nil) {
+  init(project: Project = .newDefault(), configuration: URLDocumentConfiguration? = nil, savedAt packageURL: URL? = nil) {
     editor = ProjectEditor(project: project)
     self.configuration = configuration
+    standInPackageURL = packageURL
   }
+
+  /// The package the song is saved in; `nil` until the first save.
+  private var packageURL: URL? { configuration?.fileURL ?? standInPackageURL }
 
   /// A proposal may read existing assets, but all new renders go into its own folder.
   func makeProducerDraft(from snapshot: Project) -> CadenceDocument {
-    let draft = CadenceDocument(project: snapshot, configuration: configuration)
+    let draft = CadenceDocument(project: snapshot, configuration: configuration, savedAt: standInPackageURL)
     draft.stagedAudio = stagedAudio
     draft.stagingDirectory = stagingDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
     return draft
@@ -64,7 +73,7 @@ final class CadenceDocument: Document {
 
   /// The file name without its extension, once the document has been saved.
   var displayName: String? {
-    configuration?.fileURL?.deletingPathExtension().lastPathComponent
+    packageURL?.deletingPathExtension().lastPathComponent
   }
 
   // MARK: - Audio files
@@ -75,7 +84,7 @@ final class CadenceDocument: Document {
     if let staged = stagedAudio[file.id] {
       return staged
     }
-    guard let packageURL = configuration?.fileURL else { return nil }
+    guard let packageURL else { return nil }
     let isFreezeFile = editor.project.tracks.contains { $0.freezeFile?.id == file.id }
     let folder = isFreezeFile ? ProjectArchive.freezeFilesDirectoryName : ProjectArchive.audioFilesDirectoryName
     return packageURL
@@ -86,9 +95,19 @@ final class CadenceDocument: Document {
   /// The audio files saved in the package, used or not: files no longer used stay there
   /// (see `makePackage`), so a new file mustn't take one of their names.
   var savedAudioFileNames: Set<String> {
-    guard let folder = configuration?.fileURL?.appending(path: ProjectArchive.audioFilesDirectoryName, directoryHint: .isDirectory)
+    guard let folder = packageURL?.appending(path: ProjectArchive.audioFilesDirectoryName, directoryHint: .isDirectory)
     else { return [] }
     return Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? [])
+  }
+
+  /// A name for a new audio file that none of the song's audio uses: not the project's files,
+  /// nor ones it no longer uses but keeps for undo (in the package or the staging folder).
+  /// Taking one of those names would replace a file undo needs, or, since a save doesn't
+  /// rewrite files already in the package, leave the song playing the old one when reopened.
+  private func availableAudioFileName(for source: URL, reservedNames: Set<String>) -> String {
+    var taken = reservedNames.union(savedAudioFileNames).union(fileNamesBeingStaged)
+    taken.formUnion(stagedAudio.values.map(\.lastPathComponent))
+    return AudioImporter.uniqueFileName(for: source, in: editor.project, reservedNames: taken)
   }
 
   /// A new file in the staging folder for audio Cadence renders (an Audio File Editor edit, a
@@ -100,12 +119,12 @@ final class CadenceDocument: Document {
 
   /// When each of the song's backups was made, newest first (see `keepBackup`).
   var backups: [Date] {
-    configuration?.fileURL.map(ProjectPackage.backups(inPackageAt:)) ?? []
+    packageURL.map(ProjectPackage.backups(inPackageAt:)) ?? []
   }
 
   /// The song as it was saved at `date` (one of `backups`).
   func backup(from date: Date) throws -> Project {
-    guard let package = configuration?.fileURL else { throw CocoaError(.fileNoSuchFile) }
+    guard let package = packageURL else { throw CocoaError(.fileNoSuchFile) }
     return try ProjectPackage.backup(from: date, inPackageAt: package)
   }
 
@@ -141,11 +160,9 @@ final class CadenceDocument: Document {
   /// undo removes both. `reservedNames` are names already taken by other files being
   /// imported in the same batch.
   func stageAudio(from source: URL, reservedNames: Set<String> = []) async throws -> AudioFileReference {
-    var project = editor.project
-    project.audioFiles += reservedNames.map {
-      AudioFileReference(fileName: $0, sampleRate: 1, channelCount: 1, frameCount: 1)
-    }
-    let fileName = AudioImporter.uniqueFileName(for: source, in: project)
+    let fileName = availableAudioFileName(for: source, reservedNames: reservedNames)
+    fileNamesBeingStaged.insert(fileName)
+    defer { fileNamesBeingStaged.remove(fileName) }
     let (reference, stagedURL) = try await AudioImporter.stage(source, as: fileName, in: stagingDirectory)
     stagedAudio[reference.id] = stagedURL
     return reference
@@ -158,13 +175,9 @@ final class CadenceDocument: Document {
     at url: URL, sampleRate: Double, channelCount: Int, frameCount: Int64, preferredName: String,
     reservedNames: Set<String> = []
   ) throws -> AudioFileReference {
-    var project = editor.project
-    project.audioFiles += reservedNames.map {
-      AudioFileReference(fileName: $0, sampleRate: 1, channelCount: 1, frameCount: 1)
-    }
     // Keep the recording's own file type (CAF, WAV or AIFF, from the Recording settings).
-    let fileName = AudioImporter.uniqueFileName(
-      for: URL(fileURLWithPath: "\(preferredName).\(url.pathExtension)"), in: project)
+    let fileName = availableAudioFileName(
+      for: URL(fileURLWithPath: "\(preferredName).\(url.pathExtension)"), reservedNames: reservedNames)
     let destination = url.deletingLastPathComponent().appending(path: fileName)
     if destination != url {
       try? FileManager.default.removeItem(at: destination)
@@ -227,7 +240,7 @@ final class CadenceDocument: Document {
       }
     }
     return ProjectSnapshot(
-      project: project, stagedAudio: staged, stagedFreezeFiles: stagedFreezeFiles, savedPackageURL: configuration?.fileURL)
+      project: project, stagedAudio: staged, stagedFreezeFiles: stagedFreezeFiles, savedPackageURL: packageURL)
   }
 }
 

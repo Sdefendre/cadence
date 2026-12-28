@@ -46,7 +46,8 @@ public enum ZipArchive {
     for entry in entries {
       let name = Data(entry.path.utf8)
       let crc = crc32(entry.data)
-      guard entry.data.count < Int(UInt32.max), offset < UInt32.max - UInt32(entry.data.count) else {
+      // The entry's 30-byte header, name and data must all end where a 32-bit offset can reach.
+      guard name.count <= Int(UInt16.max), Int(offset) + 30 + name.count + entry.data.count < Int(UInt32.max) else {
         throw ZipError.unsupported("files over 4 GB")
       }
       let size = UInt32(entry.data.count)
@@ -126,6 +127,7 @@ public enum ZipArchive {
       let extraLength = Int(bytes.le16(at: position + 30))
       let commentLength = Int(bytes.le16(at: position + 32))
       let localOffset = Int(bytes.le32(at: position + 42))
+      guard position + 46 + nameLength <= bytes.count else { throw ZipError.corrupt("directory") }
       let name = String(decoding: bytes[(position + 46)..<(position + 46 + nameLength)], as: UTF8.self)
       position += 46 + nameLength + extraLength + commentLength
       guard !name.hasSuffix("/") else { continue }
@@ -145,6 +147,9 @@ public enum ZipArchive {
   /// Raw deflate, as ZIP stores it.
   static func inflate(_ data: Data, size: Int, name: String) throws -> Data {
     guard size > 0 else { return Data() }
+    // Deflate can't shrink data more than about 1032 times, so a larger size is damage (and
+    // mustn't be allocated).
+    guard !data.isEmpty, size <= data.count * 1032 else { throw ZipError.corrupt(name) }
     var output = Data(count: size)
     let written = output.withUnsafeMutableBytes { destination in
       data.withUnsafeBytes { source in

@@ -58,9 +58,9 @@ enum AudioImporter {
   }
 
   /// A file name that isn't used by another audio file in the project, keeping the original
-  /// name where possible ("Vocal.wav", then "Vocal 2.wav").
-  static func uniqueFileName(for source: URL, in project: Project) -> String {
-    let existing = Set(project.audioFiles.map { $0.fileName.lowercased() })
+  /// name where possible ("Vocal.wav", then "Vocal 2.wav"). `reservedNames` are taken too.
+  static func uniqueFileName(for source: URL, in project: Project, reservedNames: Set<String> = []) -> String {
+    let existing = Set(project.audioFiles.map { $0.fileName.lowercased() }).union(reservedNames.map { $0.lowercased() })
     let base = source.deletingPathExtension().lastPathComponent
     let pathExtension = source.pathExtension
     var candidate = source.lastPathComponent
