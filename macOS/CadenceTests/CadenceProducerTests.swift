@@ -123,6 +123,56 @@ struct CadenceProducerTests {
     #expect(answer.commands.isEmpty && answer.reply == "Which recording?")
   }
 
+  @Test func thePinnedModelSurvivesNewWindowsAndTemporaryChanges() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let first = AssistantModel(defaults: defaults)
+    #expect(first.provider == .apple)
+    first.provider = .openRouter
+    first.apiKey = "session-only-key"
+    #expect(AssistantModel(defaults: defaults).provider == .apple)
+    first.selection.save(to: defaults)
+    first.modelName = "openrouter/free"
+    first.provider = .qwen
+
+    let reopened = AssistantModel(defaults: defaults)
+    #expect(reopened.provider == .openRouter)
+    #expect(reopened.modelName == "deepseek/deepseek-v4.1-flash-1214")
+    #expect(reopened.selection.title == "DeepSeek 1214")
+    #expect(reopened.keys.isEmpty)
+    let stored = defaults.dictionary(forKey: ProducerSelection.preferenceKey) as? [String: String]
+    #expect(stored == ["provider": "OpenRouter", "model": ProducerProvider.deepSeek1214])
+
+    first.modelName = "  custom-model  "
+    first.selection.save(to: defaults)
+    #expect(AssistantModel(defaults: defaults).modelName == "custom-model")
+    #expect(reopened.provider == .openRouter)
+    first.provider = .chatGPT
+    first.selection.save(to: defaults)
+    #expect(AssistantModel(defaults: defaults).provider == .chatGPT)
+    first.provider = .apple
+    first.selection.save(to: defaults)
+    #expect(AssistantModel(defaults: defaults).selection == .initial)
+  }
+
+  @Test func invalidDefaultsFallBackToLocalAndBlankModelsCannotReplaceAPin() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    for invalid in [["provider": "missing", "model": "abc"], ["provider": "OpenRouter", "model": " "]] {
+      defaults.set(invalid, forKey: ProducerSelection.preferenceKey)
+      #expect(AssistantModel(defaults: defaults).provider == .apple)
+    }
+    let producer = AssistantModel(defaults: defaults)
+    producer.provider = .openRouter
+    producer.selection.save(to: defaults)
+    producer.modelName = "   "
+    #expect(!producer.selection.isValid)
+    producer.selection.save(to: defaults)
+    #expect(AssistantModel(defaults: defaults).modelName == ProducerProvider.deepSeek1214)
+  }
+
   @Test func perProviderKeysAndSubscription() throws {
     let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }

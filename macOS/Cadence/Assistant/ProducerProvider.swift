@@ -1,7 +1,7 @@
 import Foundation
 import CadenceCore
 
-/// Cadence provider preferences live in the window. Switching providers never sends a request.
+/// Switching providers never sends a request.
 enum ProducerProvider: String, CaseIterable, Identifiable {
   case apple = "Apple Intelligence"
   case qwen = "Qwen"
@@ -62,6 +62,36 @@ enum ProducerProvider: String, CaseIterable, Identifiable {
     case .openAI: "OPENAI_API_KEY"
     case .grok: "XAI_API_KEY"
     }
+  }
+}
+
+/// The only Producer settings shared across project windows. Keys stay in the
+/// credential store or the current session, even when the user pins a model.
+struct ProducerSelection: Equatable {
+  static let preferenceKey = "ProducerDefault"
+  static let initial = ProducerSelection(provider: .apple, model: ProducerProvider.apple.defaultModel)
+
+  let provider: ProducerProvider
+  let model: String
+
+  var isValid: Bool { provider == .chatGPT || !model.isEmpty }
+
+  var title: String {
+    if provider == .openRouter && model == ProducerProvider.deepSeek1214 { return "DeepSeek 1214" }
+    return provider.rawValue
+  }
+
+  static func load(from defaults: UserDefaults = .standard) -> Self {
+    guard let stored = defaults.dictionary(forKey: preferenceKey),
+          let name = stored["provider"] as? String, let provider = ProducerProvider(rawValue: name),
+          let model = stored["model"] as? String else { return .initial }
+    let selection = Self(provider: provider, model: model.trimmingCharacters(in: .whitespacesAndNewlines))
+    return selection.isValid ? selection : .initial
+  }
+
+  func save(to defaults: UserDefaults = .standard) {
+    guard isValid else { return }
+    defaults.set(["provider": provider.rawValue, "model": model], forKey: Self.preferenceKey)
   }
 }
 

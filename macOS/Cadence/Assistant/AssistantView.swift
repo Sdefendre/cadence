@@ -236,7 +236,7 @@ private struct AssistantInput: View {
             .popover(isPresented: $searching) { ProducerAudioSearch(model: model, showing: $searching) }
           Button { settings.toggle() } label: {
             HStack(spacing: 4) {
-              Text(assistant.provider.rawValue).lineLimit(1)
+              Text(assistant.selection.title).lineLimit(1)
               Image(systemName: "chevron.down").font(Theme.font(9))
             }.font(Theme.font(11, weight: .medium))
           }
@@ -264,6 +264,7 @@ private struct AssistantInput: View {
 
 private struct ProviderOptions: View {
   @Bindable var assistant: AssistantModel
+  @State private var startup = ProducerSelection.load()
   @State private var status = ""
   @State private var isChecking = false
 
@@ -361,6 +362,19 @@ private struct ProviderOptions: View {
         if provider != .qwen {
           Text("Shares your prompt and project metadata for reviewable edits. Audio stays on this Mac.")
         }
+      }
+      Divider()
+      if assistant.selection == startup {
+        Label("Default for new windows", systemImage: "checkmark.circle.fill")
+          .foregroundStyle(Theme.agent)
+      } else {
+        Button("Make Default") {
+          let selection = assistant.selection
+          selection.save()
+          startup = selection
+        }
+        .disabled(isChecking || !assistant.selection.isValid)
+        .help("Start every new project window with this provider and model on this Mac.")
       }
       if isChecking {
         HStack(spacing: 7) {

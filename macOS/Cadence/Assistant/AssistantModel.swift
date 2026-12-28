@@ -7,7 +7,7 @@ import Foundation
 import FoundationModels
 import CadenceCore
 
-/// Cadence's Producer uses the local model by default. Optional external providers return
+/// Each window starts with the user's chosen model. Optional external providers return
 /// proposals to review against the original project and selection.
 ///
 /// The model's context is small (about 4,096 tokens), so each request is answered in two
@@ -52,7 +52,13 @@ final class AssistantModel {
     }
   }
 
-  var provider: ProducerProvider = .apple
+  init(defaults: UserDefaults = .standard) {
+    let startup = ProducerSelection.load(from: defaults)
+    provider = startup.provider
+    models = [startup.provider: startup.model]
+  }
+
+  var provider: ProducerProvider
   var discovered: [ProducerProvider: [String]] = [:]
   var models: [ProducerProvider: String] = [:]
   var keys: [ProducerProvider: String] = [:]
@@ -60,13 +66,16 @@ final class AssistantModel {
     get { models[provider] ?? provider.defaultModel }
     set { models[provider] = newValue }
   }
+  var selection: ProducerSelection {
+    ProducerSelection(provider: provider, model: modelName.trimmingCharacters(in: .whitespacesAndNewlines))
+  }
   var apiKey: String {
     get { keys[provider] ?? "" }
     set { keys[provider] = newValue }
   }
   var connection: ProducerConnection {
     let token = keys[provider] ?? provider.keyVariable.flatMap { ProcessInfo.processInfo.environment[$0] } ?? ""
-    return ProducerConnection(provider: provider, model: modelName.trimmingCharacters(in: .whitespacesAndNewlines),
+    return ProducerConnection(provider: provider, model: selection.model,
                               key: token.trimmingCharacters(in: .whitespacesAndNewlines))
   }
 
