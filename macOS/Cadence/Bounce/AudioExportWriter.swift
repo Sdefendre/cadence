@@ -65,14 +65,15 @@ extension ProjectWindowModel {
     (project.audioFiles + project.tracks.compactMap(\.freezeFile)).compactMap { document.url(for: $0) }
   }
 
-  /// Bounce already owns a sheet. Present a separate panel in that case so AppKit
-  /// never queues the picker behind the very dialog waiting for its response.
+  /// Prefer a document sheet. Bounce already occupies that slot, so keep the
+  /// picker in front with AppKit's modal loop for the destination choice only.
+  /// The panel closes before the worker checks or writes any files.
   func exportDestination(_ panel: NSSavePanel) async -> URL? {
     let response: NSApplication.ModalResponse
     if bounce == nil, let window = hostWindow, window.attachedSheet == nil {
       response = await panel.beginSheetModal(for: window)
     } else {
-      response = await panel.begin()
+      response = panel.runModal()
     }
     return response == .OK ? panel.url : nil
   }
