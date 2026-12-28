@@ -258,6 +258,53 @@ struct DAWProjectTests {
     #expect(regions[0].loopedLength == beat * 16)
   }
 
+  /// The Loop switch sets no loop end: the region repeats to the next one, or the song's end.
+  @Test func loopsWithoutAnEndAreExportedAsFarAsTheyPlay() throws {
+    let notes = MIDISequence(notes: [MIDINote(pitch: 60, start: .zero, length: beat)])
+    func riff(at start: Tick, loopedLength: Tick? = nil) -> Region {
+      Region(name: "Riff", start: start, length: beat * 4, content: .midi(notes), isLooped: true, loopedLength: loopedLength)
+    }
+    let fill = Region(name: "Fill", start: beat * 16, length: beat * 4, content: .midi(notes))
+    var project = Project(tracks: [
+      Track(name: "To the fill", kind: .softwareInstrument, regions: [riff(at: .zero), fill, riff(at: beat * 20)]),
+      Track(name: "Stopped by the fill", kind: .softwareInstrument, regions: [riff(at: .zero, loopedLength: beat * 24), fill]),
+      Track(name: "No room", kind: .softwareInstrument, regions: [riff(at: beat * 12), fill]),
+    ])
+    project.endPosition = beat * 32
+    let imported = try DAWProject.read(DAWProject.export(project, title: "Loop", audioData: { _ in nil }, pluginState: { _ in nil }).entries).project
+    #expect(imported.tracks[0].regions.map(\.loopedLength) == [beat * 16, nil, beat * 12])
+    #expect(imported.tracks[1].regions.map(\.loopedLength) == [beat * 16, nil])
+    #expect(imported.tracks[2].regions.map(\.isLooped) == [false, false])
+    for (track, original) in zip(imported.tracks, project.tracks) {
+      #expect(track.playedRegions(until: project.endPosition).map(\.start) == original.playedRegions(until: project.endPosition).map(\.start))
+    }
+  }
+
+  @Test func takeFoldersAreExportedAsTheirCompPlays() throws {
+    var project = Project()
+    try project.tempoMap.setTempo(120)
+    let files = ["One.wav", "Two.wav"].map { AudioFileReference(fileName: $0, sampleRate: 48_000, channelCount: 1, frameCount: 192_000) }
+    project.audioFiles = files
+    let takes = files.map { Take(name: $0.fileName, content: .audio(AudioRegionContent(fileID: $0.id))) }
+    let comp = [
+      CompSection(start: .zero, end: beat * 2, takeID: takes[0].id), CompSection(start: beat * 2, end: beat * 8, takeID: takes[1].id),
+    ]
+    let folder = Region(
+      name: "Vocal", start: beat * 4, length: beat * 8, content: takes[0].content, takeFolder: TakeFolder(takes: takes, comp: comp))
+    project.tracks = [Track(name: "Vocals", kind: .audio, regions: [folder])]
+    let export = DAWProject.export(project, title: "Comp", audioData: { _ in Data([1]) }, pluginState: { _ in nil })
+    let imported = try DAWProject.read(export.entries).project
+    let regions = imported.tracks[0].regions
+    #expect(regions.map(\.start) == [beat * 4, beat * 6])
+    #expect(regions.map(\.length) == [beat * 2, beat * 6])
+    let played = regions.compactMap { region -> (name: String?, frame: Int64)? in
+      guard case .audio(let content) = region.content else { return nil }
+      return (imported.audioFile(withID: content.fileID)?.fileName, content.fileStartFrame)
+    }
+    #expect(played.map(\.name) == ["One.wav", "Two.wav"], "Each part plays the take chosen for it")
+    #expect(played.map(\.frame) == [0, 48_000])
+  }
+
   /// A clip can start playing somewhere other than its loop's start: it plays on to the loop's
   /// end, then repeats the loop. Here one beat is half a second.
   @Test(arguments: [
