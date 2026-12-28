@@ -177,7 +177,8 @@ Click in the Piano Roll (or point at it) before pressing T.
 | ⌘- | Zoom Out | |
 | ⌘↓ / ⌘↑ | Make the tracks taller / shorter (vertical zoom) | |
 | ⌃X | Strip Silence… | Selected audio regions. |
-| — | Split into Stems… | One selected audio region. |
+| — | Split into Stems… | One selected audio region. Choose 4 or 6 stems, then set whether to mute the original region and the vocal track. |
+| — | Stem Comparison | The Tracks label becomes adjacent Original, Instrumental and All Stems controls for a complete, unambiguous split. Narrow track headers show icons with hover help. |
 | ⌃H | Hide the selected tracks (or show them, if they're all hidden) | **Track › Show Hidden Tracks** shows them all. |
 | ⌘M | Minimize window | Standard macOS. |
 

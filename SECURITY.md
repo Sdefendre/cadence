@@ -6,11 +6,11 @@ Do not open a public issue for a suspected vulnerability or an exposed credentia
 
 ## Security boundaries
 
-Cadence keeps provider keys in a private local settings directory and excludes them from project packages, logs, prompts, and source control. Remote provider requests send the user instruction and compact project metadata. They do not send audio files, stems, local source paths, or private key files.
+Cadence keeps provider keys in a private local settings directory and excludes them from project packages, logs, prompts, and source control. Remote provider requests send the instruction exactly as the person typed it and a compact, neutral project summary. Project, recording and local-path names in that summary are replaced by neutral aliases. The summary preserves only the short identifiers, positions, kinds and controls required to make a proposal. This applies to ChatGPT through Codex, OpenRouter, OpenAI and Grok. They do not receive audio files, stems, local source paths, or private key files. Qwen receives the same request structure but only through its local endpoint.
 
 The main app is a hardened macOS application. It runs outside the App Sandbox so it can launch an installed Codex CLI for the ChatGPT provider. Audio Unit extension targets remain sandboxed. Treat the local Qwen endpoint as trusted local software because it receives the instruction and project metadata when selected.
 
-Remote provider actions are proposals that require review before Cadence applies their tool calls. Direct local commands and MCP actions use the same project edit and undo paths as the interface.
+Remote provider actions are proposals that require review before Cadence applies their tool calls. Multi-edit proposals run first against an isolated staged project and commit as one undo step only if every edit succeeds. A failed or stale proposal changes nothing. Operations outside a project edit—play, stop, undo, redo, save, search, import, `studio_action`, seek, panel changes and bounce—must be requested separately from a multi-edit proposal. Direct local commands and MCP actions use their established project edit and undo paths; this producer proposal boundary does not change MCP behavior.
 
 ## Recording sources
 

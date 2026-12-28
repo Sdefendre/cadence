@@ -7,9 +7,12 @@ Record, edit and mix audio and MIDI on your Mac. **AI Producer** sits beside the
 ## Make an instrumental mix
 
 1. Drop an MP3 or WAV onto the timeline, or use the paperclip to choose a file.
-2. Select the region and type **Split into stems and mute vocals**. Cadence creates separate tracks for drums, bass, vocals and other instruments. The original region stays in place, muted for comparison.
-3. Try **Solo drums**, **Show mixer** or **Add an audio track called Room Mic**. Undo an edit with ⌘Z.
-4. Save the session as a `.cadencestudio` package. Bounce a mix when you need a single audio file.
+2. Select the region and type **Split into stems and mute vocals**. Cadence creates separate tracks for drums, bass, vocals and other instruments. For separate guitar and piano tracks too, type **Split into six stems and mute vocals** or choose **6 stems** in **Track › Split into Stems…**. The original region stays in place, muted for comparison.
+3. Use the one-click **Original**, **Instrumental** (no vocal stem), and **All Stems** controls at the left of the track list to compare without splitting again or changing faders. They replace the **Tracks** label when the selected region, a selected stem, or the project’s only complete stem stack can be identified. Narrow track headers show icons with hover help.
+4. Try **Solo drums**, **Show mixer** or **Add an audio track called Room Mic**. Undo an edit with ⌘Z.
+5. Save the session as a `.cadencestudio` package. Bounce a mix when you need a single audio file.
+
+![Cadence showing an instrumental mix with six editable stems](media/cadence-stems.png)
 
 ## Work in detail
 
@@ -33,11 +36,11 @@ make build
 open build/Build/Products/Release/Cadence.app
 ```
 
-The first build downloads and verifies the local stem model. The build script signs the app for your Mac. You can also open [the Xcode project](macOS/Cadence.xcodeproj) and select the **Cadence** scheme. See the [build guide](macOS/README.md) for signing and testing details.
+The first build downloads the four- and six-stem HTDemucs models and verifies both SHA-256 checksums. The build script signs the app for your Mac. You can also open [the Xcode project](macOS/Cadence.xcodeproj) and select the **Cadence** scheme. See the [build guide](macOS/README.md) for signing and testing details.
 
 ## AI Producer and privacy
 
-Apple Intelligence and local Qwen run on your Mac. ChatGPT through Codex, OpenRouter, OpenAI and Grok receive your prompt and project metadata when you ask them for a proposal. Review changes from these services and Qwen before applying them. Common commands such as **Mute vocals** and **Show mixer** run locally.
+Apple Intelligence and local Qwen run on your Mac. ChatGPT through Codex, OpenRouter, OpenAI and Grok receive the prompt exactly as you typed it plus a neutral, compact project summary when you ask them for a proposal. Project, recording and local-path names are replaced with aliases in that summary. Review changes from these services and Qwen before applying them. A reviewed multi-edit proposal is staged first, then commits as one undo step or makes no change. Common commands such as **Mute vocals**, **Show mixer**, and the named stem comparisons run locally.
 
 Audio files and stems stay on the Mac. Online searches send your query to Internet Archive. API keys can be saved as private, per-user plaintext files outside the repository. See [security and privacy](SECURITY.md) for details.
 
