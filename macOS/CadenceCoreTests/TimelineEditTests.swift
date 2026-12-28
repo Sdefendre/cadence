@@ -179,4 +179,50 @@ struct TimelineEditTests {
     try MoveArrangementSection(section("Outro", in: project).id, toIndex: 0).apply(to: &project)
     #expect(riff(project, bars: 8) == "CD--CDCD", "The Intro is still silent")
   }
+
+  /// Two looped regions on one track, `first` and `second` (start and length in beats), in a
+  /// song of 20 beats. Each beat of a region has its own note, from C up.
+  private func overlappingLoops(_ first: (start: Int64, length: Int64), _ second: (start: Int64, length: Int64)) -> Project {
+    let beat = Tick(960)
+    func loop(_ name: String, _ place: (start: Int64, length: Int64)) -> Region {
+      let notes = (0..<place.length).map { MIDINote(pitch: 60 + Int($0), start: beat * $0, length: beat) }
+      return Region(
+        name: name, start: beat * place.start, length: beat * place.length, content: .midi(MIDISequence(notes: notes)), isLooped: true)
+    }
+    var project = Project(tracks: [Track(name: "Keys", kind: .softwareInstrument, regions: [loop("A", first), loop("B", second)])])
+    project.endPosition = beat * 20
+    return project
+  }
+
+  /// Which beat of itself the region called `name` (with all its pieces) plays at each beat.
+  private func beats(of name: String, in project: Project, count: Int) -> String {
+    var heard = Array(repeating: "-", count: count)
+    for region in project.playedRegions(of: project.tracks[0]) where region.name == name {
+      for note in region.playedNotes where note.start >= .zero && note.start < region.length {
+        let index = Int((region.start + note.start).rawValue / 960)
+        if index < count { heard[index] = String(note.pitch - 60) }
+      }
+    }
+    return heard.joined()
+  }
+
+  /// Loops stop at the next region that starts after their first pass, which the pieces of
+  /// another loop mustn't become.
+  @Test(arguments: [
+    (first: (start: Int64(0), length: Int64(2)), second: (start: Int64(1), length: Int64(10)), silence: 5),
+    (first: (start: 0, length: 2), second: (start: 1, length: 3), silence: 6),
+    (first: (start: 0, length: 10), second: (start: 6, length: 2), silence: 5),
+  ])
+  func overlappingLoopsDontStopEachOther(
+    first: (start: Int64, length: Int64), second: (start: Int64, length: Int64), silence: Int
+  ) throws {
+    let before = overlappingLoops(first, second)
+    var project = before
+    try InsertSilence((Tick(960) * Int64(silence))..<(Tick(960) * Int64(silence + 1))).apply(to: &project)
+    project.endPosition = Tick(960) * 21
+    for name in ["A", "B"] {
+      let played = beats(of: name, in: before, count: 20)
+      #expect(beats(of: name, in: project, count: 21) == played.prefix(silence) + "-" + played.dropFirst(silence), "\(name)")
+    }
+  }
 }

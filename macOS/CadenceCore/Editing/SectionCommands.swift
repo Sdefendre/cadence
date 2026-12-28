@@ -111,7 +111,7 @@ extension Project {
   /// carrying on after it. The loops get ends, so they don't run on into time that opens up.
   private mutating func splitLoops(at position: Tick) {
     for trackIndex in tracks.indices {
-      let ends = Dictionary(tracks[trackIndex].playedRegions(until: endPosition).map { ($0.id, $0.end) }, uniquingKeysWith: max)
+      var ends = playedEnds(ofTrackAt: trackIndex)
       for region in tracks[trackIndex].regions where region.isLooped && region.start < position {
         guard let end = ends[region.id], end >= position,
           let index = tracks[trackIndex].regions.firstIndex(where: { $0.id == region.id })
@@ -139,9 +139,42 @@ extension Project {
           if repeatEnd < end { pieces.append(loop(from: repeatEnd, to: end)) }
         }
         for piece in pieces.indices.dropFirst() { pieces[piece].id = UUID() }
+        for piece in pieces { ends[piece.id] = piece.loopEnd ?? piece.end }
         tracks[trackIndex].regions.replaceSubrange(index...index, with: pieces)
       }
       tracks[trackIndex].sortRegions()
+      writeOutLoops(onTrackAt: trackIndex, stoppingBefore: ends)
     }
+  }
+
+  /// Makes each repeat a region of its own in the loops that stop before their `ends`. Loops
+  /// stop at the next region, so where they overlap, a piece of one can cut another short.
+  private mutating func writeOutLoops(onTrackAt trackIndex: Int, stoppingBefore ends: [Region.ID: Tick]) {
+    while true {
+      let played = playedEnds(ofTrackAt: trackIndex)
+      // The repeats can cut other loops short in turn, so look again after each.
+      guard
+        let index = tracks[trackIndex].regions.firstIndex(where: { region in
+          guard region.isLooped, let end = ends[region.id], let stop = played[region.id] else { return false }
+          return stop < end
+        }), let end = ends[tracks[trackIndex].regions[index].id]
+      else { return }
+      var region = tracks[trackIndex].regions[index]
+      region.isLooped = false
+      region.loopedLength = nil
+      tracks[trackIndex].regions[index] = region
+      while region.end < end {
+        region.id = UUID()
+        region.start = region.end
+        region.length = min(region.length, end - region.start)
+        tracks[trackIndex].regions.append(region)
+      }
+      tracks[trackIndex].sortRegions()
+    }
+  }
+
+  /// Where each region of a track stops playing, its repeats included.
+  private func playedEnds(ofTrackAt trackIndex: Int) -> [Region.ID: Tick] {
+    Dictionary(tracks[trackIndex].playedRegions(until: endPosition).map { ($0.id, $0.end) }, uniquingKeysWith: max)
   }
 }
