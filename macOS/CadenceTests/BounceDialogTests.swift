@@ -56,6 +56,38 @@ struct BounceDialogTests {
     #expect(!FileManager.default.fileExists(atPath: result.url.path), "The temporary file is cleaned up")
   }
 
+  @Test func savingAMixKeepsTheRenderUntilTheDriveFinishes() async throws {
+    let window = makeWindow()
+    defer { window.engine.shutDown() }
+    window.showBounce()
+    let bounce = try #require(window.bounce)
+    let oldSettings = bounce.settings
+    defer { bounce.settings = oldSettings }
+    bounce.settings = BounceSettings(format: .wav, includeTail: false)
+    window.startBounce()
+    let result = try await waitUntilFinished(bounce)
+    let destination = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).wav")
+    defer { try? FileManager.default.removeItem(at: destination) }
+    let original = try Data(contentsOf: result.url)
+    window.audioExportWriter = AudioExportWriter { input, staging in
+      try #require(!Thread.isMainThread)
+      let resume = DispatchSemaphore(value: 0)
+      DispatchQueue.main.async {
+        #expect(bounce.isSaving)
+        window.closeBounce()
+        #expect(window.bounce === bounce)
+        resume.signal()
+      }
+      try #require(resume.wait(timeout: .now() + 3) == .success)
+      try FileManager.default.copyItem(at: input, to: staging)
+    }
+    await window.saveBounce(to: destination)
+    #expect(window.bounce == nil)
+    #expect(!bounce.isSaving)
+    #expect(try Data(contentsOf: destination) == original)
+    #expect(!FileManager.default.fileExists(atPath: result.url.path))
+  }
+
   @Test func settingsAreRememberedForTheNextBounce() throws {
     let window = makeWindow()
     defer { window.engine.shutDown() }
@@ -216,5 +248,35 @@ struct TrackBounceTests {
     }
     window.closeBounce()
     #expect(files.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+  }
+
+  @Test func partialBatchFailurePreservesAllRendersForRetry() async throws {
+    let window = makeWindow()
+    defer { window.engine.shutDown() }
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    let staged = dir.appending(path: "Renders", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: staged, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let files = ["01 Keys.wav", "02 Bass.wav"].map { staged.appending(path: $0) }
+    for file in files { try Data(file.lastPathComponent.utf8).write(to: file) }
+    window.showExportAllTracks()
+    let bounce = try #require(window.bounce)
+    bounce.phase = .finishedTracks(folder: staged, files: files)
+    window.audioExportWriter = AudioExportWriter { input, staging in
+      try #require(!Thread.isMainThread)
+      if input == files[1] { throw CocoaError(.fileWriteOutOfSpace) }
+      try FileManager.default.copyItem(at: input, to: staging)
+    }
+    await window.saveBounce(to: dir)
+    #expect(window.bounce === bounce && !bounce.isSaving)
+    #expect(bounce.saveError != nil)
+    #expect(files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+    window.audioExportWriter = AudioExportWriter()
+    await window.saveBounce(to: dir)
+    #expect(window.bounce == nil && bounce.saveError == nil)
+    for file in files {
+      #expect(try Data(contentsOf: dir.appending(path: file.lastPathComponent)) == Data(file.lastPathComponent.utf8))
+    }
+    #expect(!FileManager.default.fileExists(atPath: staged.path))
   }
 }

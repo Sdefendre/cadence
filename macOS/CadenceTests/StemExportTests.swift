@@ -54,7 +54,7 @@ struct StemExportTests {
 
     #expect(window.canExportStem(stemID))
     #expect(try window.stemExportSource(for: stemID) == source)
-    try window.exportStem(stemID, to: destination)
+    try await window.exportStem(stemID, to: destination)
 
     #expect(try Data(contentsOf: destination) == Data(contentsOf: source))
     #expect(window.project == before)
@@ -68,8 +68,8 @@ struct StemExportTests {
 
     #expect(window.canExportStem(stemID))
     #expect(!window.canExportStem(sourceTrack))
-    #expect(throws: (any Error).self) { try window.exportStem(sourceTrack, to: folder.appending(path: "Not A Stem.wav")) }
-    #expect(throws: (any Error).self) { try window.exportStem(stemID, to: folder.appending(path: "Not WAV.aiff")) }
+    await #expect(throws: (any Error).self) { try await window.exportStem(sourceTrack, to: folder.appending(path: "Not A Stem.wav")) }
+    await #expect(throws: (any Error).self) { try await window.exportStem(stemID, to: folder.appending(path: "Not WAV.aiff")) }
   }
 
   @Test func defaultExportRefusesReplacementAndTheConfirmedPathReplacesAtomically() async throws {
@@ -78,9 +78,9 @@ struct StemExportTests {
     let destination = folder.appending(path: "Existing.wav")
     try Data("old file".utf8).write(to: destination)
 
-    #expect(throws: (any Error).self) { try window.exportStem(stemID, to: destination) }
+    await #expect(throws: (any Error).self) { try await window.exportStem(stemID, to: destination) }
     #expect(try Data(contentsOf: destination) == Data("old file".utf8))
-    try window.exportStem(stemID, to: destination, replacingExisting: true)
+    try await window.exportStem(stemID, to: destination, replacingExisting: true)
     #expect(try Data(contentsOf: destination) == Data(contentsOf: source))
   }
 
@@ -92,10 +92,85 @@ struct StemExportTests {
     let before = try Data(contentsOf: source)
     let hardLink = folder.appending(path: "Linked stem.wav")
     try FileManager.default.linkItem(at: source, to: hardLink)
-    #expect(throws: (any Error).self) { try window.exportStem(stemID, to: source, replacingExisting: true) }
-    #expect(throws: (any Error).self) { try window.exportStem(stemID, to: hardLink, replacingExisting: true) }
+    await #expect(throws: (any Error).self) { try await window.exportStem(stemID, to: source, replacingExisting: true) }
+    await #expect(throws: (any Error).self) { try await window.exportStem(stemID, to: hardLink, replacingExisting: true) }
 
-    #expect(throws: (any Error).self) { try window.exportStem(stemID, to: alias, replacingExisting: true) }
+    await #expect(throws: (any Error).self) { try await window.exportStem(stemID, to: alias, replacingExisting: true) }
     #expect(try Data(contentsOf: source) == before)
+  }
+
+  @Test func aBlockedDriveDoesNotBlockTheEditor() async throws {
+    let (window, stemID, source, folder) = try await window()
+    defer { window.engine.shutDown(); try? FileManager.default.removeItem(at: folder) }
+    let destination = folder.appending(path: "Slow.wav")
+    window.audioExportWriter = AudioExportWriter { input, staging in
+      try #require(!Thread.isMainThread)
+      let tick = DispatchSemaphore(value: 0)
+      DispatchQueue.main.async { tick.signal() }
+      try #require(tick.wait(timeout: .now() + 3) == .success)
+      try FileManager.default.copyItem(at: input, to: staging)
+    }
+    try await window.exportStem(stemID, to: destination)
+    #expect(try Data(contentsOf: destination) == Data(contentsOf: source))
+  }
+
+  @Test func cancellationDuringCopyKeepsTheOldFileAndCleansUpStaging() async throws {
+    let (window, stemID, _, folder) = try await window()
+    defer { window.engine.shutDown(); try? FileManager.default.removeItem(at: folder) }
+    let destination = folder.appending(path: "Existing.wav")
+    let original = Data("existing recording".utf8)
+    try original.write(to: destination)
+    let before = try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+    let copied = AsyncStream.makeStream(of: Void.self)
+    let resume = DispatchSemaphore(value: 0)
+    window.audioExportWriter = AudioExportWriter { input, staging in
+      try FileManager.default.copyItem(at: input, to: staging)
+      copied.continuation.yield(())
+      try #require(resume.wait(timeout: .now() + 3) == .success)
+    }
+    let export = Task {
+      defer { copied.continuation.finish() }
+      try await window.exportStem(stemID, to: destination, replacingExisting: true)
+    }
+    for await _ in copied.stream {
+      export.cancel()
+      resume.signal()
+      break
+    }
+    await #expect(throws: CancellationError.self) { try await export.value }
+    #expect(try Data(contentsOf: destination) == original)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == before)
+  }
+
+  @Test func aFailedCopyLeavesNoPartialWAVAndCanBeRetried() async throws {
+    let (window, stemID, source, folder) = try await window()
+    defer { window.engine.shutDown(); try? FileManager.default.removeItem(at: folder) }
+    let destination = folder.appending(path: "Retry.wav")
+    let before = try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+    window.audioExportWriter = AudioExportWriter { _, staging in
+      try Data("partial".utf8).write(to: staging)
+      throw CocoaError(.fileWriteOutOfSpace)
+    }
+    await #expect(throws: CocoaError.self) { try await window.exportStem(stemID, to: destination) }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == before)
+    window.audioExportWriter = AudioExportWriter()
+    try await window.exportStem(stemID, to: destination)
+    #expect(try Data(contentsOf: destination) == Data(contentsOf: source))
+  }
+
+  @Test func aFileThatReplacesTheDestinationDuringExportIsPreserved() async throws {
+    let (window, stemID, _, folder) = try await window()
+    defer { window.engine.shutDown(); try? FileManager.default.removeItem(at: folder) }
+    let destination = folder.appending(path: "Existing.wav")
+    try Data("previous".utf8).write(to: destination)
+    window.audioExportWriter = AudioExportWriter { input, staging in
+      try FileManager.default.copyItem(at: input, to: staging)
+      try FileManager.default.moveItem(at: destination, to: folder.appending(path: "Previous.wav"))
+      try Data("new recording".utf8).write(to: destination)
+    }
+    await #expect(throws: CocoaError.self) {
+      try await window.exportStem(stemID, to: destination, replacingExisting: true)
+    }
+    #expect(try Data(contentsOf: destination) == Data("new recording".utf8))
   }
 }
