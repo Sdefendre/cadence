@@ -53,6 +53,28 @@ struct BounceInPlaceTests {
     #expect(project.span(ofTrack: keys.id) == bar..<(bar * 4))
   }
 
+  /// The regions bounced are muted or deleted, repeats and all, so the bounce has to hold them.
+  @Test func loopedRegionsAreBouncedWithTheirRepeats() throws {
+    var (project, keys) = project()
+    project.endPosition = bar * 16
+    // A loops up to B; B loops to the end of the song.
+    project.tracks[0].regions[0].isLooped = true
+    project.tracks[0].regions[1].isLooped = true
+    let (a, b) = (keys.regions[0].id, keys.regions[1].id)
+    #expect(project.span(ofTrack: keys.id) == bar..<(bar * 16))
+    #expect(project.span(ofTrack: keys.id, regionIDs: [a]) == bar..<(bar * 3), "Up to the next region, bounced or not")
+
+    // With B left out, A mustn't play on over where it was.
+    let c = Region(name: "C", start: bar * 8, length: bar, content: .midi(MIDISequence()))
+    project.tracks[0].regions.append(c)
+    let alone = try #require(project.isolating(keys.id, regionIDs: [a, c.id], options: TrackRenderOptions()))
+    #expect(alone.tracks[0].playedRegions(until: alone.endPosition).map(\.start) == [bar, bar * 2, bar * 8])
+
+    // A loop end set by hand still counts.
+    try SetRegionLoop(b, to: bar * 6).apply(to: &project)
+    #expect(project.span(ofTrack: keys.id, regionIDs: [b]) == (bar * 3)..<(bar * 6))
+  }
+
   @Test func theBounceGoesOnANewTrackBelow() throws {
     let (project, keys) = project()
     let file = AudioFileReference(fileName: "Keys Bounce.caf", sampleRate: 48_000, channelCount: 2, frameCount: 48_000 * 7)

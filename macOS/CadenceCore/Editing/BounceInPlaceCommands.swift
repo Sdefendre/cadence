@@ -27,7 +27,15 @@ extension Project {
     _ trackID: Track.ID, regionIDs: Set<Region.ID>? = nil, options: TrackRenderOptions
   ) -> Project? {
     guard var track = track(withID: trackID), track.kind.hasRegions else { return nil }
-    if let regionIDs { track.regions.removeAll { !regionIDs.contains($0.id) } }
+    if let regionIDs {
+      // Loops still stop at the regions left out.
+      let ends = playedEnds(of: track)
+      for index in track.regions.indices where track.regions[index].isLooped {
+        let region = track.regions[index]
+        track.regions[index].loopedLength = ends[region.id].map { $0 - region.start }
+      }
+      track.regions.removeAll { !regionIDs.contains($0.id) }
+    }
     guard track.regions.contains(where: { !$0.isMuted }) else { return nil }
 
     if !options.includesEffects { track.channel.inserts = [] }
@@ -58,11 +66,19 @@ extension Project {
     return alone
   }
 
-  /// Where the regions of a track (all of them, or `regionIDs`) start and end.
+  /// Where the regions of a track (all of them, or `regionIDs`) start and end, with the
+  /// repeats of looped ones.
   public func span(ofTrack trackID: Track.ID, regionIDs: Set<Region.ID>? = nil) -> Range<Tick>? {
-    let regions = track(withID: trackID)?.regions.filter { regionIDs?.contains($0.id) ?? true } ?? []
-    guard let start = regions.map(\.start).min(), let end = regions.map(\.end).max(), start < end else { return nil }
+    guard let track = track(withID: trackID) else { return nil }
+    let regions = track.regions.filter { regionIDs?.contains($0.id) ?? true }
+    let ends = playedEnds(of: track)
+    guard let start = regions.map(\.start).min(), let end = regions.compactMap({ ends[$0.id] }).max(), start < end else { return nil }
     return start..<end
+  }
+
+  /// Where each region of a track stops playing, its repeats included.
+  private func playedEnds(of track: Track) -> [Region.ID: Tick] {
+    Dictionary(track.playedRegions(until: endPosition).map { ($0.id, $0.end) }, uniquingKeysWith: max)
   }
 }
 
