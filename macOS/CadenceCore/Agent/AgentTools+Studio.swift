@@ -14,7 +14,7 @@ public protocol StudioSession: AgentSession {
   func runStudioAction(_ action: StudioAction) async throws
   func splitRecording(_ regionID: Region.ID?, muteVocals: Bool, sixStems: Bool) async throws -> [Track]
   func compareStemMix(_ mode: StemMixMode) throws
-  func requestStemExport(_ trackID: Track.ID) throws -> Bool
+  func requestStemExport(_ trackID: Track.ID) async throws -> Bool
 }
 
 public enum StudioPanel: String, CaseIterable, Sendable {
@@ -175,7 +175,7 @@ extension AgentToolbox {
     properties: ["track": Schema.track], required: ["track"]
   ) { args, session in
     let track = try args.track("track", in: session.project)
-    let saved = try studio(session).requestStemExport(track.id)
+    let saved = try await studio(session).requestStemExport(track.id)
     return ["saved": .bool(saved)]
   }
 

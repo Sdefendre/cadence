@@ -31,6 +31,8 @@ final class BounceModel {
   private static let trackOptionsKey = "ExportTracksOptions"
 
   var phase = Phase.options
+  var isSaving = false
+  var saveError: String?
   /// The last settings used, remembered between bounces and launches.
   var settings: BounceSettings {
     didSet { UserDefaults.standard.set(try? JSONEncoder().encode(settings), forKey: Self.settingsKey) }
@@ -75,7 +77,7 @@ final class BounceModel {
         let project = await project()
         isWaitingForFlex = false
         try Task.checkCancellation()
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try await AudioExportWriter.createFolder(folder)
         if target == .allTracks {
           let files = try await bounceTracks(of: project, to: folder, settings: settings, locateAudioFile: locateAudioFile)
           phase = .finishedTracks(folder: folder, files: files)
@@ -139,6 +141,7 @@ final class BounceModel {
 extension ProjectWindowModel {
   /// Opens the Bounce dialog, stopping playback first.
   func showBounce() {
+    guard bounce?.isSaving != true else { return }
     guard let range = project.bounceRange else {
       errorMessage = BounceError.nothingToBounce.localizedDescription
       return
@@ -150,6 +153,7 @@ extension ProjectWindowModel {
   /// File › Export All Tracks as Audio Files (⇧⌘E): the Bounce dialog, making a file of each
   /// track on its own.
   func showExportAllTracks() {
+    guard bounce?.isSaving != true else { return }
     guard let range = project.bounceRange else {
       errorMessage = BounceError.nothingToBounce.localizedDescription
       return
@@ -159,7 +163,7 @@ extension ProjectWindowModel {
   }
 
   func startBounce() {
-    guard let bounce else { return }
+    guard let bounce, !bounce.isSaving else { return }
     // Flexed regions bounce as they'll play, so their renders have to be ready first.
     bounce.start(
       project: { [weak self] in
@@ -171,59 +175,51 @@ extension ProjectWindowModel {
   }
 
   func closeBounce() {
+    guard bounce?.isSaving != true else { return }
     bounce?.discardFile()
     bounce = nil
   }
 
-  /// Save…: asks where to put the bounce, then moves the rendered file there. An AppKit save
-  /// panel, not SwiftUI's fileExporter: exporting the file as a Transferable crashed (macOS
-  /// 27.2), SwiftUI giving it an empty file name.
-  func saveBounce() {
-    if case .finishedTracks(_, let files) = bounce?.phase {
-      saveTrackFiles(files)
-      return
-    }
-    guard let bounce, case .finished(let result) = bounce.phase else { return }
-    let panel = NSSavePanel()
-    panel.allowedContentTypes = [bounce.settings.format.contentType]
-    panel.nameFieldStringValue = result.url.lastPathComponent
-    panel.canCreateDirectories = true
-    guard panel.runModal() == .OK, let destination = panel.url else { return }
+  /// Only the native picker and dialog state belong on the main actor. Keep the
+  /// temporary renders available for another attempt if any destination fails.
+  func saveBounce(to destination: URL? = nil) async {
+    guard let bounce, !bounce.isSaving else { return }
+    bounce.isSaving = true
+    bounce.saveError = nil
+    defer { bounce.isSaving = false }
     do {
-      // The panel has already asked whether to replace a file that's there.
-      if FileManager.default.fileExists(atPath: destination.path) {
-        _ = try FileManager.default.replaceItemAt(destination, withItemAt: result.url)
-      } else {
-        try FileManager.default.moveItem(at: result.url, to: destination)
-      }
-      closeBounce()
-    } catch {
-      errorMessage = "The bounce couldn’t be saved: \(error.localizedDescription)"
-    }
-  }
-
-  /// Export All Tracks' Save…: asks for a folder, then moves the track files into it,
-  /// replacing files of the same names.
-  private func saveTrackFiles(_ files: [URL]) {
-    let panel = NSOpenPanel()
-    panel.canChooseDirectories = true
-    panel.canChooseFiles = false
-    panel.canCreateDirectories = true
-    panel.prompt = "Save Here"
-    panel.message = "Choose a folder for the \(files.count) track files."
-    guard panel.runModal() == .OK, let folder = panel.url else { return }
-    do {
-      for file in files {
-        let destination = folder.appending(path: file.lastPathComponent)
-        if FileManager.default.fileExists(atPath: destination.path) {
-          _ = try FileManager.default.replaceItemAt(destination, withItemAt: file)
-        } else {
-          try FileManager.default.moveItem(at: file, to: destination)
+      let assets = projectAudioURLs
+      switch bounce.phase {
+      case .finished(let result):
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [bounce.settings.format.contentType]
+        panel.nameFieldStringValue = result.url.lastPathComponent
+        panel.canCreateDirectories = true
+        let url: URL? = if let destination { destination } else { await exportDestination(panel) }
+        guard let url else { return }
+        try await audioExportWriter.write(result.url, to: url, replacingExisting: true, protecting: assets)
+      case .finishedTracks(_, let files):
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Save Here"
+        panel.message = "Choose a folder for the \(files.count) track files."
+        let folder: URL? = if let destination { destination } else { await exportDestination(panel) }
+        guard let folder else { return }
+        for file in files {
+          let url = folder.appending(path: file.lastPathComponent)
+          try await audioExportWriter.write(file, to: url, replacingExisting: true, protecting: assets)
         }
+      default:
+        return
       }
-      closeBounce()
+      bounce.discardFile()
+      if self.bounce === bounce { self.bounce = nil }
+    } catch is CancellationError {
+      return
     } catch {
-      errorMessage = "The track files couldn’t be saved: \(error.localizedDescription)"
+      bounce.saveError = "Couldn’t save the audio. \(error.localizedDescription)"
     }
   }
 

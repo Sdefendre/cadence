@@ -570,7 +570,7 @@ public final class ProjectBouncer {
   // MARK: - Writing the file
 
   /// File settings for the requested format.
-  static func fileSettings(for settings: BounceSettings) -> [String: Any] {
+  nonisolated static func fileSettings(for settings: BounceSettings) -> [String: Any] {
     let sampleRate = settings.effectiveSampleRate
     guard let bitDepth = settings.effectiveBitDepth else {
       return [
@@ -593,9 +593,13 @@ public final class ProjectBouncer {
 
   /// Converts the rendered mix to the requested file, applying the normalizing gain and,
   /// for 16-bit files, dither.
-  private static func writeFile(
+  /// Keep the encoder and both file handles on the worker. Only progress updates
+  /// return to the main actor, where the audio graph and plug-ins live.
+  @concurrent
+  nonisolated private static func writeFile(
     from mixURL: URL, to url: URL, settings: BounceSettings, gain: Float, progress: ProgressHandler
   ) async throws {
+    try Task.checkCancellation()
     let mix = try AVAudioFile(forReading: mixURL, commonFormat: .pcmFormatFloat32, interleaved: false)
     try? FileManager.default.removeItem(at: url)
     let file = try AVAudioFile(
@@ -619,8 +623,7 @@ public final class ProjectBouncer {
         dither?.apply(to: samples, count: Int(buffer.frameLength))
       }
       try file.write(from: buffer)
-      progress(Double(mix.framePosition) / Double(length))
-      await Task.yield()
+      await progress(Double(mix.framePosition) / Double(length))
     }
   }
 }
